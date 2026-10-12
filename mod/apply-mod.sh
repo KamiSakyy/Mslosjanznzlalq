@@ -3522,6 +3522,37 @@ else
     skip "P138 бот @anime отключён (ZERO_TRAFFIC=0)"
 fi
 
+# =============================================================================
+# P139. r139 — серии аниме в родном видеоплеере Telegram.
+#      Кнопка «Смотреть» открывает серию в том же плеере, что играет любое
+#      видео в любом чате (жесты, полноэкранка, скорость, запоминание места,
+#      картинка-в-картинке). Поток плеер берёт из Anilibria (обычный HLS).
+#      Файлы — в mod/edited/r139/ (правка из дерева handoff/telegram-src/),
+#      кладутся прямым копированием. Проверки ниже следят за метками и за тем,
+#      что старые правки PhotoViewer на месте.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R139="$SCRIPT_DIR/edited/r139"
+    [ -d "$EDITED_R139" ] || die "P139: нет $EDITED_R139"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+    ; do
+        [ -f "$EDITED_R139/$f" ] || die "P139: нет $EDITED_R139/$f"
+        cp -f "$EDITED_R139/$f" "$TG_DIR/$f" || die "P139: не скопировался $f"
+    done
+    has "$JAVA_ROOT/org/telegram/ui/PhotoViewer.java" "KAMIGRAM_ANIME_PLAYER_R139" || die "P139: нет подмены источника в плеере"
+    has "$JAVA_ROOT/org/telegram/ui/PhotoViewer.java" "KAMIGRAM_ANIME_PLAYER_TYPE_R139" || die "P139: нет типа потока в плеере"
+    has "$JAVA_ROOT/org/telegram/ui/PhotoViewer.java" "KAMIGRAM_OVERLAY_POWER_R104" || die "P139: файл без правок мода: PhotoViewer (overlay)"
+    has "$JAVA_ROOT/org/telegram/ui/PhotoViewer.java" "KAMIGRAM_TEXT_ONLY_TAP_R123" || die "P139: файл без правок мода: PhotoViewer (taps)"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "KamiGramAnimePlayer.open" || die "P139: бот не открывает плеер"
+    ok "P139 r139: серии аниме — в родном видеоплеере Telegram"
+else
+    skip "P139 плеер аниме отключён (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
