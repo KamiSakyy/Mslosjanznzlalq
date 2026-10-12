@@ -3471,19 +3471,38 @@ fi
 #      Сервер Telegram о боте не знает: все запросы в его сторону отвечаются
 #      локально. Входы: t.me/anime, @anime, глобальный поиск, список диалогов,
 #      центр Sakura («⛩ Смотреть аниме»).
+#      Отредактированные официальные файлы лежат в mod/edited/r138/
+#      (правка из дерева handoff/telegram-src/), сюда они кладутся прямым
+#      копированием. Проверки ниже следят, что старые правки на месте.
 # =============================================================================
 if [ "$ZERO_TRAFFIC" = "1" ]; then
     KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
     mkdir -p "$KAMI_PKG"
-    for f in KamiGramAnimeApi KamiGramAnimeStore KamiGramAnimeBot; do
-        [ -f "$KAMIGRAM_SRC/$f.java" ] || die "P138: нет $KAMIGRAM_SRC/$f.java"
-        cp -f "$KAMIGRAM_SRC/$f.java" "$KAMI_PKG/$f.java"
+    EDITED_R138="$SCRIPT_DIR/edited/r138"
+    [ -d "$EDITED_R138" ] || die "P138: нет $EDITED_R138"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java \
+        TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java \
+        TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java \
+        TMessagesProj/src/main/java/org/telegram/ui/Adapters/SearchAdapterHelper.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramCenter.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeApi.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+    ; do
+        [ -f "$EDITED_R138/$f" ] || die "P138: нет $EDITED_R138/$f"
+        cp -f "$EDITED_R138/$f" "$TG_DIR/$f" || die "P138: не скопировался $f"
     done
-    [ -f "$KAMIGRAM_SRC/KamiGramCenter.java" ] || die "P138: нет KamiGramCenter.java"
-    cp -f "$KAMIGRAM_SRC/KamiGramCenter.java" "$KAMI_PKG/KamiGramCenter.java"
-    python3 "$KAMIGRAM_SRC/apply_anime_bot.py" "$TG_DIR" || die "P138: хуки бота @anime не встали"
     has "$KAMI_PKG/KamiGramCenter.java" "Смотреть аниме" || die "P138: в центре нет пункта аниме"
     has "$KAMI_PKG/KamiGramCenter.java" "KamiGramAnimeBot.openFromCenter" || die "P138: центр не открывает бота"
+    has "$KAMI_PKG/KamiGramCenter.java" "overlayPromptShown" || die "P138: затёрт флаг overlay (r104) в центре"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_KEEP_DELETED" || die "P138: файл без правок мода: MessagesController"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_NATIVE_SEND_R82" || die "P138: файл без правок мода: SendMessagesHelper"
+    has "$JAVA_ROOT/org/telegram/tgnet/ConnectionsManager.java" "KAMIGRAM_INSTANT_PROXY_ROUTE" || die "P138: файл без правок мода: ConnectionsManager"
+    has "$JAVA_ROOT/org/telegram/ui/LaunchActivity.java" "KAMIGRAM_BUILTIN_PROXY" || die "P138: файл без правок мода: LaunchActivity"
+    has "$JAVA_ROOT/org/telegram/ui/Adapters/SearchAdapterHelper.java" "KAMIGRAM_SEARCH_NO_LIMITS_R101" || die "P138: файл без правок мода: SearchAdapterHelper"
     has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_USER_R138" || die "P138: нет хука getUser"
     has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_DIALOG_R138" || die "P138: нет хука getDialogs"
     has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_LOAD_R138" || die "P138: нет хука loadMessages"

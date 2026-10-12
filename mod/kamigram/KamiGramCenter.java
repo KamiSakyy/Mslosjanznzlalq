@@ -36,6 +36,9 @@ import org.telegram.ui.ProxyListActivity;
  */
 public final class KamiGramCenter {
 
+    /** r104: диалог запроса overlay-разрешения показан за этот запуск. */
+    public static boolean overlayPromptShown;
+
     private KamiGramCenter() {
     }
 

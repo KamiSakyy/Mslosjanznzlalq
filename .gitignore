@@ -1,6 +1,7 @@
 # локальные сборки мода
-telegram-src/
-telegram/
+/telegram-src/
+/telegram/
+handoff/telegram-src/
 *.apk
 !handoff/*.apk
 !handoff/apk/*.apk
