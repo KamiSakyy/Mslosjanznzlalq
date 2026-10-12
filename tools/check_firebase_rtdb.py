@@ -27,7 +27,8 @@ import zipfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCHER = os.path.join(REPO, "mod/kamigram/apply_firebase_rtdb.py")
 CLASSES = ["KamiGramFirebase", "KamiGramRtdb", "KamiGramFbTransport",
-           "KamiGramFbRealtime", "KamiGramFbService"]
+           "KamiGramFbRealtime", "KamiGramFbService", "KamiGramFbAuth",
+           "KamiGramFbLogin", "KamiGramFbMedia"]
 NEEDED = [
     "TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
     "TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java",
@@ -141,7 +142,8 @@ def check_syntax(kami_dir):
             fail("%s: скобки не сбалансированы" % name)
         if body.count("(") != body.count(")"):
             fail("%s: круглые скобки не сбалансированы" % name)
-        if MARK not in read(path):
+        body_raw = read(path)
+        if MARK not in body_raw and not re.search(r"KAMIGRAM_FIREBASE_[A-Z]+_R140", body_raw):
             fail("%s: нет маркера %s" % (name, MARK))
 
 
@@ -239,6 +241,36 @@ def check_protocol(kami_dir):
         if symbol not in rtdb:
             fail("клиент базы не умеет %s" % symbol)
 
+    # r140: медиа base64 через RTDB (Firebase Storage запрещён) и вход по почте
+    media = read(os.path.join(kami_dir, "KamiGramFbMedia.java"))
+    auth = read(os.path.join(kami_dir, "KamiGramFbAuth.java"))
+    login = read(os.path.join(kami_dir, "KamiGramFbLogin.java"))
+    for symbol in ("TL_upload_saveFilePart", "TL_upload_saveBigFilePart",
+                   "TL_messages_sendMedia", "TL_messages_sendMultiMedia",
+                   "Base64.encodeToString", "Base64.decode", "getPathToAttach",
+                   "TL_messageMediaPhoto", "TL_messageMediaDocument",
+                   "TL_documentAttributeFilename"):
+        if symbol not in media:
+            fail("медиа-слой не умеет %s" % symbol)
+    for banned in ("storage.googleapis.com", "firebasestorage.app/v0", "FirebaseStorage"):
+        if banned in media or banned in auth:
+            fail("обнаружен Firebase Storage (%s) - разрешён только RTDB" % banned)
+    if "KamiGramFbMedia.sendMedia" not in transport or "KamiGramFbMedia.onUploadPart" not in transport:
+        fail("транспорт не отдаёт медиа в RTDB")
+    if "KamiGramFbMedia.applyIncoming" not in realtime:
+        fail("приёмник не собирает входящее медиа")
+    for symbol in ("accounts:signUp", "accounts:signInWithPassword",
+                   "returnSecureToken", "grant_type=refresh_token"):
+        if symbol not in auth:
+            fail("авторизация не умеет %s" % symbol)
+    for symbol in ("Войти", "Регистрация", "KamiGramFbAuth.signIn", "KamiGramFbAuth.signUp"):
+        if symbol not in login:
+            fail("в окне входа нет %s" % symbol)
+    firebase = read(os.path.join(kami_dir, "KamiGramFirebase.java"))
+    for symbol in ("KamiGramFbAuth.signedIn", "KamiGramFbAuth.token", "onAuthChanged"):
+        if symbol not in firebase:
+            fail("ядро Firebase не связано с авторизацией (%s)" % symbol)
+
 
 def check_config(kami_dir):
     config = read(os.path.join(kami_dir, "KamiGramConfig.java"))
@@ -283,6 +315,8 @@ def main():
         print("  перехват   : ConnectionsManager.sendRequestInternal (до призрака, до native)")
         print("  исходящие  : sendMessage, editMessage, deleteMessages, setTyping, readHistory, updateStatus")
         print("  входящие   : processUpdateArray (те же апдейты, что от серверов Telegram)")
+        print("  медиа      : фото/видео/голос/файлы base64 в RTDB (media/{id}/c/{n}); Firebase Storage не используется")
+        print("  вход       : Email/Password (accounts:signUp + accounts:signInWithPassword), анонима нет")
         print("  идемпотент : да")
         sys.stderr.write(output)
     finally:

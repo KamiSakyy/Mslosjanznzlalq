@@ -872,6 +872,14 @@ public final class KamiGramFbRealtime {
                 }
             }
 
+            /* KAMIGRAM_FIREBASE_MEDIA_R140: у узла есть md - медиа лежит в базе
+               кусками base64; читаем, раскрываем и подставляем настоящий TL_photo /
+               TL_document, а файл кладём туда, куда смотрит FileLoader. */
+            String mediaId = node.optString("md", "");
+            if (mediaId.length() > 0) {
+                KamiGramFbMedia.applyIncoming(currentAccount, mediaId, message);
+            }
+
             if (edited || node.has("ed")) {
                 message.edit_date = node.optInt("ed", (int) (System.currentTimeMillis() / 1000L));
                 message.flags |= TLRPC.MESSAGE_FLAG_EDITED;

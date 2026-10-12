@@ -11,6 +11,10 @@
        KamiGramFbTransport   — перехват MTProto-запросов и запись в базу
        KamiGramFbRealtime    — приём из базы и инжект апдейтов в Telegram
        KamiGramFbService     — фоновый сервис, чтобы реалтайм не засыпал
+       KamiGramFbAuth        — вход и регистрация: почта + пароль (Firebase Auth)
+       KamiGramFbLogin       — окно входа/регистрации в стиле Sakura
+       KamiGramFbMedia       — фото, видео и файлы base64-кусками прямо в RTDB
+                               (Firebase Storage НЕ используется)
   2. вшивает перехват в ConnectionsManager.sendRequestInternal — единственное
      место, через которое Telegram отправляет ЛЮБОЙ запрос в датацентр. До
      него запрос не доходит: сообщения, «печатает», «прочитано» и «в сети»
@@ -46,6 +50,9 @@ CLASSES = [
     "KamiGramFbTransport.java",
     "KamiGramFbRealtime.java",
     "KamiGramFbService.java",
+    "KamiGramFbAuth.java",
+    "KamiGramFbLogin.java",
+    "KamiGramFbMedia.java",
 ]
 
 CONFIG_FIELDS = {
@@ -110,7 +117,8 @@ def copy_classes():
         if not os.path.isfile(source):
             die("нет %s в mod/kamigram" % name)
         text = read(source)
-        if MARK not in text:
+        # маркеры одного семейства: RTDB_R140, AUTH_R140 (почта+пароль), MEDIA_R140
+        if MARK not in text and not re.search(r"KAMIGRAM_FIREBASE_[A-Z]+_R140", text):
             die("%s: нет маркера %s" % (name, MARK))
         write(os.path.join(KAMI, name), text)
     print("r140 firebase: классы скопированы (%d)" % len(CLASSES))
@@ -258,6 +266,9 @@ def hook_proguard():
         "-keep class org.telegram.messenger.kamigram.KamiGramFbTransport { *; }\n"
         "-keep class org.telegram.messenger.kamigram.KamiGramFbRealtime { *; }\n"
         "-keep class org.telegram.messenger.kamigram.KamiGramFbService { *; }\n"
+        "-keep class org.telegram.messenger.kamigram.KamiGramFbAuth { *; }\n"
+        "-keep class org.telegram.messenger.kamigram.KamiGramFbLogin { *; }\n"
+        "-keep class org.telegram.messenger.kamigram.KamiGramFbMedia { *; }\n"
     )
     write(PROGUARD, src)
     print("r140 firebase: keep-правила добавлены")
@@ -286,13 +297,29 @@ def verify():
             die("класс не скопирован: %s" % name)
     transport = read(os.path.join(KAMI, "KamiGramFbTransport.java"))
     for symbol in ("TL_messages_sendMessage", "TL_updateShortSentMessage",
-                   "TL_account.updateStatus", "nextMessageId"):
+                   "TL_account.updateStatus", "nextMessageId",
+                   "KamiGramFbMedia.onUploadPart", "KamiGramFbMedia.sendMedia"):
         if symbol not in transport:
             die("в транспорте нет %s" % symbol)
     realtime = read(os.path.join(KAMI, "KamiGramFbRealtime.java"))
-    for symbol in ("processUpdateArray", "TL_updateNewMessage", "TL_updateReadHistoryOutbox"):
+    for symbol in ("processUpdateArray", "TL_updateNewMessage", "TL_updateReadHistoryOutbox",
+                   "KamiGramFbMedia.applyIncoming"):
         if symbol not in realtime:
             die("в приёмнике нет %s" % symbol)
+    media = read(os.path.join(KAMI, "KamiGramFbMedia.java"))
+    for symbol in ("TL_upload_saveFilePart", "TL_messages_sendMedia", "Base64",
+                   "getPathToAttach", "TL_messageMediaPhoto", "TL_messageMediaDocument"):
+        if symbol not in media:
+            die("медиа-слой не умеет %s" % symbol)
+    for banned in ("storage.googleapis.com", "firebasestorage.app/v0", "FirebaseStorage"):
+        if banned in media:
+            die("в медиа-слое появился Firebase Storage — разрешён только RTDB")
+    auth = read(os.path.join(KAMI, "KamiGramFbAuth.java"))
+    for symbol in ("accounts:signUp", "accounts:signInWithPassword", "refresh_token"):
+        if symbol not in auth:
+            die("авторизация не умеет %s" % symbol)
+    if "accounts:signUp?key=" in auth and "\"email\"" not in auth:
+        die("регистрация обязана идти по почте и паролю")
     rtdb = read(os.path.join(KAMI, "KamiGramRtdb.java"))
     for symbol in ("text/event-stream", "if-match", "X-Firebase-ETag"):
         if symbol not in rtdb:
@@ -309,7 +336,9 @@ def report():
         "DATABASE_URL=%s\n" % db +
         "CLASSES=%s\n" % ",".join(CLASSES) +
         "HOOKS=ConnectionsManager.sendRequestInternal, LaunchActivity.onResume, ChatActivity.onResume, AndroidManifest, proguard\n"
-        "OUTGOING=sendMessage,editMessage,deleteMessages,setTyping,readHistory,account.updateStatus\n"
+        "AUTH=email+password (Firebase Authentication, без анонима)\n"
+        "MEDIA=photo,video,voice,file -> base64 кусками в RTDB (Firebase Storage не используется)\n"
+        "OUTGOING=sendMessage,sendMedia,sendMultiMedia,saveFilePart,editMessage,deleteMessages,setTyping,readHistory,account.updateStatus\n"
         "INCOMING=TL_updateNewMessage,TL_updateEditMessage,TL_updateDeleteMessages,TL_updateUserTyping,TL_updateChatUserTyping,TL_updateReadHistoryOutbox,TL_updateUserStatus\n"
         "BLOCKED=весь остальной MTProto, кроме входа в аккаунт и конфига\n"
     ))

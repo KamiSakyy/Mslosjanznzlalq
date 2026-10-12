@@ -1,3 +1,43 @@
+# r140.1 — аккаунт Firebase: почта и пароль; медиа base64 через RTDB (без Storage)
+
+> Классы `KamiGramFbAuth` / `KamiGramFbLogin` / `KamiGramFbMedia`, патчер
+> `mod/kamigram/apply_firebase_rtdb.py`, патч `P140`, проверка
+> `tools/check_firebase_rtdb.py`, правила `mod/kamigram/firebase/database.rules.json`,
+> описание `notes/FIREBASE-RTDB-r140.md`.
+
+## Что сделано
+
+- **Регистрация и вход — ПОЧТА + ПАРОЛЬ** (Firebase Authentication через REST:
+  `accounts:signUp`, `accounts:signInWithPassword`, обновление `idToken` по
+  `refresh_token`). Анонимный вход убран полностью: `KamiGramFirebase.acquireToken()`
+  и `accounts:signUp?key=…` с пустым телом больше не вызываются. Реалтайм не
+  поднимается, пока нет аккаунта, а при старте открывается окно входа.
+- **Окно входа в стиле Sakura** (`KamiGramFbLogin`): почта, пароль, «Войти»,
+  «Регистрация», «Выйти из аккаунта», строка состояния с текстом ошибки Firebase
+  на русском (`EMAIL_EXISTS`, `INVALID_LOGIN_CREDENTIALS`, `WEAK_PASSWORD`,
+  `OPERATION_NOT_ALLOWED` и т. д.). Пункт «Аккаунт Firebase (почта и пароль)»
+  добавлен в центр Sakura → «Связь»; дизайн Telegram не менялся.
+- **Firebase Storage ЗАПРЕЩЁН и не используется.** Фото, видео, голосовые и файлы
+  идут base64-кусками прямо в RTDB (`media/{id}/i` + `media/{id}/c/{n}`, кусок
+  768 КБ до кодирования, потолок файла 16 МБ).
+- **Отправка медиа:** `upload.saveFilePart` / `saveBigFilePart` копятся в памяти и
+  сразу подтверждаются `TL_boolTrue` (прогресс в интерфейсе работает), на
+  `messages.sendMedia` файл публикуется в базе, сообщение пишется с полем `md`,
+  отправителю приходит `TL_updateShortSentMessage` — `SendMessagesHelper` сам
+  меняет локальный id и рисует галочку. Альбомы (`sendMultiMedia`) отвечаются
+  `TL_updates` с `TL_updateMessageID` на каждый кадр, как это делает сервер.
+- **Приём медиа:** куски читаются, base64 раскрывается, файл пишется по пути
+  `FileLoader.getPathToAttach()` (фото — `{volume_id}_{local_id}.jpg`, документы —
+  `{dc_id}_{id}{ext}`), в сообщение подставляется настоящий `TL_photo` /
+  `TL_document` с атрибутами. Дальше всё рисует сам Telegram — докачка не нужна,
+  `upload.getFile` для наших id отдаётся из записанного файла.
+- **Правила базы** дополнены узлом `media` с ограничением размера; создание групп
+  и каналов намеренно не добавлялось.
+- Проверка `tools/check_firebase_rtdb.py` дополнена: медиа-слой обязан уметь
+  base64/`getPathToAttach`, авторизация — `accounts:signUp`/`signInWithPassword`,
+  а появление `storage.googleapis.com` или `FirebaseStorage` в коде = провал
+  сборки. Итог: `FIREBASE-CHECK: OK`.
+
 # r140 — Firebase Realtime Database вместо MTProto: сообщения ходят через нашу базу
 
 > Патч `P140` (`mod/apply-mod.sh`), патчер `mod/kamigram/apply_firebase_rtdb.py`,

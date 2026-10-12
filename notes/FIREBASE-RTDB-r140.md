@@ -1,6 +1,9 @@
-# r140 — Firebase Realtime Database вместо MTProto (транспорт сообщений)
+# r140 — Firebase Realtime Database вместо MTProto (транспорт, медиа и аккаунт)
 
 > Патч `P140` в `mod/apply-mod.sh` + патчер `mod/kamigram/apply_firebase_rtdb.py`.
+> Классы: `KamiGramFirebase`, `KamiGramRtdb`, `KamiGramFbTransport`, `KamiGramFbRealtime`,
+> `KamiGramFbService`, `KamiGramFbAuth` (почта + пароль), `KamiGramFbLogin` (окно входа),
+> `KamiGramFbMedia` (фото/видео/файлы base64 в RTDB, без Firebase Storage).
 > Всё вшивается в **официальные исходники Telegram** (DrKLO/Telegram, коммит `9552e554`).
 > Отдельного приложения и отдельного кода нет: модифицируется сам клиент Telegram,
 > дизайн и функционал которого остаются нетронутыми.
@@ -57,6 +60,9 @@ bindings/{authUid}        = { tg: "u12345", t: 1700000000 }   # токен -> ui
 users/{uid}               = { n, l, u, t, v }                  # имя, фамилия, @username
 presence/{uid}            = { on: true, t: 1700000000 }
 inbox/{uid}/{room}        = { i: id, t: date, d: dialogId, f: uid }   # указатели комнат
+media/{mediaId}/i         = { t: photo|video|audio|voice|file, n, s, m, w, h,
+                              dur, vd, rd, ti, pe, c: число кусков, o, v }
+media/{mediaId}/c/{n}     = "<base64 куска>"                    # до ~1 МБ на запись
 rooms/{room}/meta         = { k: dm|chat|channel, d: dialogId, v, t }
 rooms/{room}/ctr          = 1600000042                         # счётчик id (ETag-CAS)
 rooms/{room}/m/{0000001600000042} = { i, f, u, d, x, k, r, s, e, rid, v, ed, del }
@@ -74,6 +80,39 @@ rooms/{room}/members/{uid}= { u: userId, t: sec }
 * Форматирование текста (жирный, курсив, ссылки, код, цитаты) переживает
   перелёт: сущности Telegram раскладываются в компактный JSON в поле `e`.
 
+## Медиа: фото, видео, голосовые и файлы — base64 в RTDB
+
+Firebase Storage запрещён, поэтому байты живут в самой базе реалтайма
+(`KamiGramFbMedia`):
+
+1. **Исходящее.** Telegram режет файл на части и шлёт `upload.saveFilePart` /
+   `upload.saveBigFilePart`. Части НЕ уходят в MTProto: они копятся в памяти по
+   `file_id` и сразу получают `TL_boolTrue`, поэтому штатный прогресс отправки в
+   интерфейсе продолжает крутиться.
+2. На `messages.sendMedia` (или `sendMultiMedia` для альбома) собранный файл
+   кодируется в base64 и кладётся кусками по 768 КБ (после base64 ~1 МБ на
+   запись, лимит RTDB — 10 МБ): `media/{mediaId}/i` + `media/{mediaId}/c/{n}`.
+   Размер картинки берётся из заголовка (`BitmapFactory` с `inJustDecodeBounds`),
+   у видео/голосовых — из `TL_documentAttribute*`, которые Telegram и так
+   передаёт в запросе.
+3. Сообщение пишется в комнату как обычно, но с полем `md = mediaId`, и
+   отправителю приходит `TL_updateShortSentMessage` с новым id: `SendMessagesHelper`
+   сам меняет `local_id` на id, снимает «отправляется» и рисует галочку. Локальное
+   медиа Telegram при этом не подменяется (в ответе `media = null`), поэтому у
+   отправителя картинка показывается из его же файла.
+4. **Входящее.** У узла есть `md` → куски читаются, base64 раскрывается, и файл
+   пишется ровно туда, куда смотрит Telegram: путь считает
+   `FileLoader.getPathToAttach()` (для фото — `{volume_id}_{local_id}.jpg`, для
+   документов — `{dc_id}_{id}{ext}`). В сообщение подставляется настоящий
+   `TL_photo` / `TL_document` с атрибутами (имя файла, длительность, размеры),
+   дальше интерфейс работает как обычно — файл уже на диске, докачка не нужна.
+5. На всякий случай `upload.getFile` для наших id отдаётся из записанного файла.
+
+Потолок одного файла — 16 МБ (`fb_media_max_mb`), сверх него отправка честно
+отказывается с понятной подсказкой: база реалтайма для гигабайтов не предназначена.
+Пересылка уже существующих в Telegram медиа (когда файл не загружается заново, а
+берётся из старого сообщения) не поддерживается: байтов локально может не быть.
+
 ## Транспорт без SDK
 
 Firebase SDK и `google-services.json` не нужны — всё ходит обычным HTTPS:
@@ -81,9 +120,12 @@ Firebase SDK и `google-services.json` не нужны — всё ходит о�
 * чтение/запись: `GET|PUT|PATCH|POST|DELETE {db}/{path}.json`
 * **реалтайм**: `GET {db}/{path}.json` с заголовком `Accept: text/event-stream`
   — база держит соединение и присылает `put`/`patch`/`keep-alive`/`cancel`
-* доступ: `?auth={idToken}` — анонимный токен добывается REST-ом
-  (`identitytoolkit.googleapis.com/v1/accounts:signUp?key=…`, обновление через
-  `securetoken.googleapis.com/v1/token`)
+* доступ: `?auth={idToken}` — токен выдаёт **аккаунт по почте и паролю**
+  (`identitytoolkit.googleapis.com/v1/accounts:signUp` — регистрация,
+  `…/accounts:signInWithPassword` — вход, `securetoken.googleapis.com/v1/token`
+  — обновление по `refresh_token`). Анонимного входа нет. Пароль не сохраняется
+  нигде: в настройках лежат только почта, `localId` (= uid для правил базы),
+  `idToken` и `refreshToken`.
 * обрывы: экспоненциальный backoff, при переподключении база сама отдаёт
   полный снимок узла, дубли отсекаются по сохранённому максимуму id
 
@@ -96,14 +138,21 @@ Firebase SDK и `google-services.json` не нужны — всё ходит о�
 
 Проект `meow-874ce`, база `https://meow-874ce-default-rtdb.europe-west1.firebasedatabase.app`.
 
-1. **Realtime Database → Rules**: вставить `mod/kamigram/firebase/database.rules.json`
-   (доступ по анонимному токену + проверка участника комнаты).
+1. **Authentication → Sign-in method → Email/Password**: включить. Без этого
+   регистрация и вход ответят `OPERATION_NOT_ALLOWED`, а реалтайм не поднимется.
+   Anonymous НЕ нужен и намеренно не используется.
+2. **Realtime Database → Rules**: вставить `mod/kamigram/firebase/database.rules.json`
+   (доступ по токену аккаунта + проверка участника комнаты + ограничения на размер
+   медиа: `media/*/i.s <= 16 МБ`, кусок base64 `<= 1.4 МБ`).
    Для быстрой проверки подойдёт `database.rules.open.json` (открыто всем) —
    но тогда базу сможет читать кто угодно, это только на время отладки.
-2. **Authentication → Sign-in method → Anonymous**: включить. Без этого
-   клиент не получит токен и будет ходить без `auth=` (с закрытыми правилами
-   база ответит `cancel`).
-3. Ничего больше не нужно: ни Cloud Messaging, ни Storage, ни Functions.
+3. **Firebase Storage НЕ включать и не использовать**: фото, видео, голосовые и
+   файлы идут base64-кусками прямо в RTDB. Ровно так же не нужны Cloud Messaging
+   и Functions.
+
+Первый запуск: центр Sakura → «Связь» → **Аккаунт Firebase (почта и пароль)** →
+«Регистрация» (или «Войти», если аккаунт уже создан). Без входа реалтайм не
+поднимается, а отправка честно сообщает об этом.
 
 ## Настройки в приложении
 
@@ -114,8 +163,11 @@ Firebase SDK и `google-services.json` не нужны — всё ходит о�
 * **Вход через серверы Telegram** — без сессии Telegram не существует, поэтому
   по умолчанию включён: вход и `help.getConfig` остаются на MTProto, вся
   переписка — на Firebase
+* **Аккаунт Firebase (почта и пароль)** — окно входа и регистрации
+  (`KamiGramFbLogin`): почта, пароль, «Войти», «Регистрация», «Выйти из
+  аккаунта». Открывается само при первом старте, если режима включён, а входа нет
 * **Состояние Firebase** — сколько потоков живёт, когда было последнее событие,
-  какие комнаты подписаны
+  какие комнаты подписаны, под какой почтой выполнен вход
 
 ## Сборка
 
@@ -143,11 +195,12 @@ python3 tools/check_firebase_rtdb.py --tg DIR   # на своём клоне DrK
 
 ## Ограничения версии r140 (честно)
 
-* **Медиа не отправляется.** Realtime Database — не файловое хранилище: фото,
-  видео, голосовые и документы в этом режиме не уходят (мгновенный понятный
-  отказ вместо вечного «отправка…»). Следующий шаг — Firebase Storage
-  (`storageBucket` в конфиге уже есть), текст/правки/удаления/«печатает»/
-  «прочитано»/«в сети» работают уже сейчас.
+* **Медиа — только через RTDB и только до 16 МБ.** Firebase Storage запрещён,
+  поэтому фото/видео/голос/файлы идут base64 в базу: это дороже по трафику
+  (~+33 % к размеру) и медленнее, чем файловое хранилище. Большие видео лучше
+  не отправлять. Пересылка чужих/старых медиа не поддерживается (см. раздел
+  «Медиа»). `storageBucket` в конфиге остался только как справочное поле.
+* **Создание групп и каналов намеренно не добавлено** — по требованию этой версии.
 * **Вход остаётся на серверах Telegram.** Логин, сессия, список контактов и
   локальная база сообщений — это MTProto-объекты Telegram; вырезать их целиком
   значит переписать клиент заново. Поэтому `auth.*` и `help.getConfig`

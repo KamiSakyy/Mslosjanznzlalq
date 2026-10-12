@@ -48,6 +48,21 @@
       }
     },
 
+    "media": {
+      "$mediaId": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        "i": {
+          ".validate": "newData.hasChildren(['t','s','c']) && newData.child('t').isString() && newData.child('s').isNumber() && newData.child('c').isNumber() && newData.child('s').val() <= 16777216"
+        },
+        "c": {
+          "$idx": {
+            ".validate": "newData.isString() && newData.val().length <= 1400000"
+          }
+        }
+      }
+    },
+
     "meta": { ".read": "auth != null", ".write": "auth != null" }
   }
 }

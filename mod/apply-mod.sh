@@ -2082,6 +2082,9 @@ MOD_FIREBASE_ALLOW_AUTH=$FIREBASE_ALLOW_AUTH
 FIREBASE_PROJECT=${FIREBASE_PROJECT_ID:-meow-874ce}
 FIREBASE_DATABASE_URL=${FIREBASE_DB_URL:-https://meow-874ce-default-rtdb.europe-west1.firebasedatabase.app}
 FIREBASE_TRANSPORT=Realtime Database REST + SSE (без Firebase SDK и google-services.json)
+FIREBASE_AUTH=Email/Password (Firebase Authentication REST; анонимного входа нет)
+FIREBASE_MEDIA=photo/video/voice/file -> base64 кусками в RTDB (Firebase Storage ЗАПРЕЩЁН и не используется)
+FIREBASE_GROUPS=создание групп и каналов намеренно не добавлено
 DESIGN_VERSION=Sakura (stock Telegram themes only; no custom attheme or forced recolor)
 MOD_GHOST_MODE=$GHOST_MODE
 MOD_NO_RESTRICTIONS=$NO_RESTRICTIONS
@@ -3496,10 +3499,20 @@ fi
 #       входящие апдейты собираются теми же TL-объектами, что и от серверов
 #       Telegram. Вход в аккаунт остаётся на Telegram (FIREBASE_ALLOW_AUTH=1):
 #       без сессии клиент не существует.
+#
+#       r140+ (аутентификация и медиа):
+#         * аккаунт базы — ПОЧТА И ПАРОЛЬ (Firebase Authentication, REST
+#           accounts:signUp / accounts:signInWithPassword); анонимного входа нет;
+#         * Firebase Storage ЗАПРЕЩЁН: фото, видео, голосовые и файлы уходят
+#           base64-кусками прямо в RTDB (media/<id>/i + media/<id>/c/<n>),
+#           входящее медиа пишется на диск туда, куда смотрит FileLoader, и в
+#           сообщение подставляется настоящий TL_photo / TL_document;
+#         * создание групп и каналов намеренно НЕ добавлено.
 # =============================================================================
 if [ "$FIREBASE_RTDB" = "1" ]; then
     [ -f "$KAMIGRAM_SRC/apply_firebase_rtdb.py" ] || die "P140: нет apply_firebase_rtdb.py"
-    for f in KamiGramFirebase KamiGramRtdb KamiGramFbTransport KamiGramFbRealtime KamiGramFbService; do
+    for f in KamiGramFirebase KamiGramRtdb KamiGramFbTransport KamiGramFbRealtime KamiGramFbService \
+             KamiGramFbAuth KamiGramFbLogin KamiGramFbMedia; do
         [ -f "$KAMIGRAM_SRC/$f.java" ] || die "P140: нет $f.java в mod/kamigram"
     done
     FIREBASE_DB_URL="$FIREBASE_DB_URL" \
@@ -3527,6 +3540,27 @@ if [ "$FIREBASE_RTDB" = "1" ]; then
         || die "P140: тумблер не виден в центре Sakura"
     grep -q "kamigram.KamiGramFbService" "$TG_DIR/TMessagesProj/src/main/AndroidManifest.xml" \
         || die "P140: сервис реалтайма не в манифесте"
+    has "$KAMI_PKG/KamiGramFbMedia.java" "Base64.encodeToString" \
+        || die "P140: медиа не кодируется в base64"
+    has "$KAMI_PKG/KamiGramFbMedia.java" "TL_messages_sendMedia" \
+        || die "P140: отправка медиа не перехвачена"
+    has "$KAMI_PKG/KamiGramFbMedia.java" "getPathToAttach" \
+        || die "P140: входящее медиа не пишется в кэш Telegram"
+    has "$KAMI_PKG/KamiGramFbTransport.java" "KamiGramFbMedia.onUploadPart" \
+        || die "P140: части загрузки не копятся для RTDB"
+    has "$KAMI_PKG/KamiGramFbRealtime.java" "KamiGramFbMedia.applyIncoming" \
+        || die "P140: приёмник не собирает входящее медиа"
+    has "$KAMI_PKG/KamiGramFbAuth.java" "accounts:signInWithPassword" \
+        || die "P140: нет входа по почте и паролю"
+    has "$KAMI_PKG/KamiGramFbAuth.java" "accounts:signUp" \
+        || die "P140: нет регистрации по почте и паролю"
+    has "$KAMI_PKG/KamiGramFirebase.java" "KamiGramFbAuth.signedIn" \
+        || die "P140: реалтайм не привязан к аккаунту Firebase"
+    has "$KAMI_PKG/KamiGramCenter.java" "Аккаунт Firebase" \
+        || die "P140: в центре Sakura нет входа в аккаунт Firebase"
+    if grep -q "storage.googleapis.com\|FirebaseStorage" "$KAMI_PKG"/KamiGramFb*.java "$KAMI_PKG"/KamiGramFirebase.java; then
+        die "P140: найден Firebase Storage — разрешён только RTDB (медиа base64)"
+    fi
 
     # MTPROTO_KILL=0 — режим отладки: MTProto остаётся живым, Firebase работает
     # параллельно. Дефолт тумблера «Полностью отрезать MTProto» снимается.
@@ -3548,7 +3582,7 @@ PY
     if [ "$FIREBASE_ALLOW_AUTH" != "1" ]; then
         warn "P140: вход через серверы Telegram запрещён — без сессии аккаунта не будет"
     fi
-    ok "P140 r140: FIREBASE REALTIME вместо MTProto — отправка/приём, «печатает», «прочитано», «в сети» через нашу базу (MTProto режется: $MTPROTO_KILL, вход разрешён: $FIREBASE_ALLOW_AUTH)"
+    ok "P140 r140: FIREBASE REALTIME вместо MTProto — отправка/приём, «печатает», «прочитано», «в сети», фото/видео/файлы base64 через нашу базу; аккаунт — почта и пароль (MTProto режется: $MTPROTO_KILL, вход в Telegram разрешён: $FIREBASE_ALLOW_AUTH)"
 else
     skip "P140 Firebase Realtime отключён (FIREBASE_RTDB=0): сообщения идут через серверы Telegram"
 fi

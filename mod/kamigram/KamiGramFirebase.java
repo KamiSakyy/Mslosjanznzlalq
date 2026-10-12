@@ -33,13 +33,10 @@ public final class KamiGramFirebase {
     public static final String DATABASE_URL = "https://meow-874ce-default-rtdb.europe-west1.firebasedatabase.app";
     public static final String API_KEY = "AIzaSyBm0mIvHVznIeF2PoFk6dtdaiT5r877wyA";
     public static final String AUTH_DOMAIN = "meow-874ce.firebaseapp.com";
+    /** Firebase Storage НЕ ИСПОЛЬЗУЕТСЯ: медиа идёт base64 прямо в RTDB. */
     public static final String STORAGE_BUCKET = "meow-874ce.firebasestorage.app";
     public static final String SENDER_ID = "471541334599";
     public static final String APP_ID = "1:471541334599:web:567af3e7dbe70a37572762";
-
-    /** Анонимный вход: токен добывается REST-ом, SDK и google-services.json не нужны. */
-    private static final String SIGNUP_URL = "https://identitytoolkit.googleapis.com/v1/accounts:signUp";
-    private static final String TOKEN_URL = "https://securetoken.googleapis.com/v1/token";
 
     /** Версия раскладки базы. Меняется — старые узлы просто не читаются. */
     public static final int PROTOCOL = 1;
@@ -55,10 +52,6 @@ public final class KamiGramFirebase {
     /** Служебный узел: версия протокола и время. */
     public static final String ROOT_META = "meta";
 
-    private static volatile String cachedToken;
-    private static volatile long cachedTokenExpires;
-    private static volatile String refreshToken;
-    private static volatile boolean tokenRequested;
     private static volatile long lastDeniedAt;
     private static volatile int streamCount;
     private static volatile long lastWriteAt;
@@ -257,116 +250,42 @@ public final class KamiGramFirebase {
 
     // ------------------------------------------------------------------ доступ
 
-    /** Токен для ?auth=… — только кэш, сеть не блокирует. */
+    /**
+     * Токен для ?auth=… — выдаётся аккаунтом Firebase (почта + пароль).
+     * Класс KamiGramFbAuth сам следит за сроком действия и обновляет его.
+     */
     public static String token() {
-        return cachedToken;
+        return KamiGramFbAuth.token();
     }
 
     public static boolean hasToken() {
-        return cachedToken != null && cachedToken.length() > 0;
+        return KamiGramFbAuth.tokenUsable();
     }
 
-    /** Поднять токен (анонимный вход или обновление) — фоном, один раз за период. */
+    /** Обновить idToken фоном, если срок подходит к концу. */
     public static void ensureTokenAsync() {
         if (!enabled()) {
             return;
         }
-        long now = System.currentTimeMillis();
-        if (cachedToken != null && now < cachedTokenExpires - 120000L) {
-            return;
-        }
-        if (tokenRequested && now - lastDeniedAt < 20000L) {
-            return;
-        }
-        tokenRequested = true;
-        lastDeniedAt = now;
-        KamiGramRtdb.post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    acquireToken();
-                } finally {
-                    tokenRequested = false;
-                }
-            }
-        });
+        KamiGramFbAuth.start();
     }
 
-    private static void acquireToken() {
-        String key = apiKey();
-        if (TextUtils.isEmpty(key)) {
-            return;
-        }
-        if (refreshToken == null || refreshToken.length() == 0) {
-            refreshToken = KamiGramConfig.getStringValue(KamiGramConfig.KEY_FIREBASE_REFRESH_TOKEN, "");
-        }
-        String body = null;
-        if (refreshToken != null && refreshToken.length() > 0) {
-            body = KamiGramRtdb.postFormBlocking(
-                TOKEN_URL + "?key=" + key,
-                "grant_type=refresh_token&refresh_token=" + refreshToken,
-                "application/x-www-form-urlencoded");
-            if (body != null) {
-                applyToken(body, "id_token", "refresh_token", "expires_in");
-                if (cachedToken != null) {
-                    return;
-                }
-            }
-        }
-        body = KamiGramRtdb.postFormBlocking(SIGNUP_URL + "?key=" + key, "{}", "application/json");
-        if (body != null) {
-            applyToken(body, "idToken", "refreshToken", "expiresIn");
-        }
-        log("anonymous token: " + (cachedToken == null ? "нет (работаем без auth)" : "получен"));
-    }
-
-    private static void applyToken(String body, String idField, String refreshField, String expiresField) {
-        try {
-            JSONObject object = new JSONObject(body);
-            String id = object.optString(idField, null);
-            if (id == null || id.length() == 0) {
-                return;
-            }
-            cachedToken = id;
-            KamiGramConfig.setStringValue(KamiGramConfig.KEY_FIREBASE_TOKEN, id);
-            String refresh = object.optString(refreshField, null);
-            if (refresh != null && refresh.length() > 0) {
-                refreshToken = refresh;
-                KamiGramConfig.setStringValue(KamiGramConfig.KEY_FIREBASE_REFRESH_TOKEN, refresh);
-            }
-            long expires = object.optLong(expiresField, 3600L);
-            cachedTokenExpires = System.currentTimeMillis() + Math.max(60L, expires) * 1000L;
-        } catch (Throwable throwable) {
-            KamiGramLog.e(throwable);
-        }
-    }
-
-    /** Восстановить токен из настроек при старте (без сети). */
+    /** Восстановить сессию из настроек при старте (без сети). */
     public static void restoreToken() {
         try {
-            if (cachedToken == null) {
-                cachedToken = KamiGramConfig.getStringValue(KamiGramConfig.KEY_FIREBASE_TOKEN, "");
-                if (cachedToken != null && cachedToken.length() == 0) {
-                    cachedToken = null;
-                }
-            }
-            if (refreshToken == null) {
-                refreshToken = KamiGramConfig.getStringValue(KamiGramConfig.KEY_FIREBASE_REFRESH_TOKEN, "");
-            }
+            KamiGramFbAuth.start();
         } catch (Throwable throwable) {
             KamiGramLog.e(throwable);
         }
     }
 
-    /** База отказала (401/403/409/412): токен сбрасывается и добывается заново. */
+    /** База отказала (401/403): токен протух - обновляем его по refreshToken. */
     public static void onRequestDenied(int code) {
         if (code != 401 && code != 403) {
             return;
         }
-        cachedToken = null;
-        cachedTokenExpires = 0L;
-        KamiGramConfig.setStringValue(KamiGramConfig.KEY_FIREBASE_TOKEN, "");
-        ensureTokenAsync();
+        lastDeniedAt = System.currentTimeMillis();
+        KamiGramFbAuth.refreshNow(null);
     }
 
     public static void onStreamConnected(String path) {
@@ -387,10 +306,19 @@ public final class KamiGramFirebase {
 
     // ------------------------------------------------------------------ запуск
 
-    /** Вход в режим Firebase: профиль, присутствие, реалтайм, фоновый сервис. */
+    /**
+     * Вход в режим Firebase: профиль, присутствие, реалтайм, фоновый сервис.
+     * Без аккаунта (почта + пароль) ничего не поднимается - иначе база, закрытая
+     * правилами на авторизацию, отвергла бы каждый запрос.
+     */
     public static void init(final int account) {
         restoreToken();
         if (!enabled()) {
+            return;
+        }
+        if (!KamiGramFbAuth.signedIn()) {
+            log("нет аккаунта Firebase: реалтайм не поднимается до входа по почте и паролю");
+            KamiGramFbRealtime.toast("Firebase: войдите или зарегистрируйтесь (почта и пароль) - без аккаунта сообщения не ходят");
             return;
         }
         ensureTokenAsync();
@@ -499,11 +427,32 @@ public final class KamiGramFirebase {
     /** Старт приложения: если режим включён, реалтайм поднимается сразу. */
     public static void onAppStarted(int currentAccount) {
         try {
-            if (enabled()) {
-                init(currentAccount);
+            if (!enabled()) {
+                return;
+            }
+            init(currentAccount);
+            if (!KamiGramFbAuth.signedIn()) {
+                KamiGramFbLogin.showOnceIfNeeded(org.telegram.messenger.ApplicationLoader.applicationContext);
             }
         } catch (Throwable throwable) {
             KamiGramLog.e(throwable);
+        }
+    }
+
+    /**
+     * Вход выполнен (или выполнен выход): транспорт поднимается заново с новым
+     * токеном, профиль и привязка публикуются под аккаунтом почты.
+     */
+    public static void onAuthChanged() {
+        int account = account();
+        try {
+            shutdown(account);
+        } catch (Throwable throwable) {
+            KamiGramLog.e(throwable);
+        }
+        if (enabled() && KamiGramFbAuth.signedIn()) {
+            init(account);
+            log("аккаунт Firebase подключён: " + KamiGramFbAuth.email());
         }
     }
 
@@ -527,34 +476,14 @@ public final class KamiGramFirebase {
     }
 
     /**
-     * uid анонимного аккаунта Firebase (из JWT-токена, поле user_id). Нужен,
-     * чтобы правила базы могли проверить: этот токен действительно принадлежит
-     * участнику комнаты. Токен разбирается локально, в сеть ничего не уходит.
+     * uid аккаунта Firebase (почта + пароль) - тот самый localId, который
+     * Identity Toolkit возвращает при входе. Нужен правилам базы: по записи
+     * bindings/<uid> они проверяют, что этот токен принадлежит участнику комнаты.
      */
     public static String authUid() {
         try {
-            String token = cachedToken;
-            if (token == null) {
-                return null;
-            }
-            String[] parts = token.split("\\.");
-            if (parts.length < 2) {
-                return null;
-            }
-            String payload = parts[1].replace('-', '+').replace('_', '/');
-            switch (payload.length() % 4) {
-                case 2:
-                    payload += "==";
-                    break;
-                case 3:
-                    payload += "=";
-                    break;
-                default:
-                    break;
-            }
-            byte[] decoded = android.util.Base64.decode(payload, android.util.Base64.DEFAULT);
-            JSONObject claims = new JSONObject(new String(decoded, "UTF-8"));
-            return claims.optString("user_id", null);
+            String uid = KamiGramFbAuth.uid();
+            return uid == null || uid.length() == 0 ? null : uid;
         } catch (Throwable throwable) {
             KamiGramLog.e(throwable);
             return null;
@@ -562,8 +491,8 @@ public final class KamiGramFirebase {
     }
 
     /**
-     * Привязка анонимного токена к uid Telegram: без этой записи правила базы
-     * с проверкой участников не пустят клиента в комнату.
+     * Привязка аккаунта Firebase (почта) к uid Telegram: без этой записи правила
+     * базы с проверкой участников не пустят клиента в комнату.
      */
     public static void publishBinding(int account) {
         try {

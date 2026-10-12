@@ -53,8 +53,6 @@ public final class KamiGramFbTransport {
     /** Кэш участников группы/канала: кому писать указатель в личный ящик. */
     private static final ConcurrentHashMap<String, ArrayList<String>> MEMBERS = new ConcurrentHashMap<>();
 
-    private static volatile long lastMediaToast;
-
     private KamiGramFbTransport() {
     }
 
@@ -99,11 +97,23 @@ public final class KamiGramFbTransport {
             if (object instanceof TL_account.updateStatus) {
                 return presence(account, (TL_account.updateStatus) object, onComplete);
             }
-            if (object instanceof TLRPC.TL_messages_sendMedia
-                || object instanceof TLRPC.TL_messages_sendMultiMedia
-                || object instanceof TLRPC.TL_upload_saveFilePart
+            /* KAMIGRAM_FIREBASE_MEDIA_R140: фото, видео, голосовые и файлы идут
+               base64-кусками прямо в базу реалтайма (Firebase Storage не используется). */
+            if (object instanceof TLRPC.TL_upload_saveFilePart
                 || object instanceof TLRPC.TL_upload_saveBigFilePart) {
-                return mediaUnsupported(object, onComplete);
+                return KamiGramFbMedia.onUploadPart(object, onComplete);
+            }
+            if (object instanceof TLRPC.TL_messages_sendMedia) {
+                return KamiGramFbMedia.sendMedia(account, (TLRPC.TL_messages_sendMedia) object, onComplete);
+            }
+            if (object instanceof TLRPC.TL_messages_sendMultiMedia) {
+                return KamiGramFbMedia.sendMultiMedia(account, (TLRPC.TL_messages_sendMultiMedia) object, onComplete);
+            }
+            if (object instanceof TLRPC.TL_upload_getFile) {
+                /* наш собственный файл: отдаём из записанного на диск медиа */
+                if (KamiGramFbMedia.getFile(account, (TLRPC.TL_upload_getFile) object, onComplete)) {
+                    return true;
+                }
             }
             if (isDifferenceRequest(object)) {
                 return answerDifference(account, object, onComplete);
@@ -409,21 +419,6 @@ public final class KamiGramFbTransport {
         return true;
     }
 
-    /**
-     * Медиа: база реалтайма — не файловое хранилище, поэтому фото/видео/файлы
-     * в этом режиме не отправляются. Отказ мгновенный и понятный, вместо
-     * бесконечного «отправка…» на мертвом MTProto.
-     */
-    private static boolean mediaUnsupported(TLObject object, RequestDelegate onComplete) {
-        long now = System.currentTimeMillis();
-        if (now - lastMediaToast > 4000L) {
-            lastMediaToast = now;
-            KamiGramFbRealtime.toast("Медиа через Firebase Realtime пока не отправляется: текст, правки и удаления работают");
-        }
-        answer(onComplete, null, error(400, "Firebase Realtime: медиа в этом режиме не отправляется"));
-        return true;
-    }
-
     /** Всё, что не относится к переписке, в сеть Telegram не уходит. */
     private static void deny(TLObject object, RequestDelegate onComplete) {
         if (BuildVars.LOGS_ENABLED) {
@@ -476,7 +471,7 @@ public final class KamiGramFbTransport {
         return updates;
     }
 
-    /** Пустой ответ на getDifference: база реалтайма сама delivers всё новое. */
+    /** Пустой ответ на getDifference: база реалтайма сама доставляет всё новое. */
     private static boolean answerDifference(int account, TLObject object, RequestDelegate onComplete) {
         String name = object.getClass().getSimpleName();
         if (name.contains("channel") || name.contains("Channel")) {
