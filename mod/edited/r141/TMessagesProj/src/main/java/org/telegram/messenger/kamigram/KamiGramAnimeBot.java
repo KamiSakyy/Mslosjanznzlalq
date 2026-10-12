@@ -1002,11 +1002,10 @@ public final class KamiGramAnimeBot {
                 }
             } catch (Throwable ignore) {
             }
-            final int tapMsgId;
+            int tapMsgId = 0;
             try {
                 tapMsgId = message == null ? 0 : message.getId();
             } catch (Throwable ignore2) {
-                tapMsgId = 0;
             }
             routeCallback(account, parent, data == null ? "" : data, tapMsgId);
         } catch (Throwable t) {
