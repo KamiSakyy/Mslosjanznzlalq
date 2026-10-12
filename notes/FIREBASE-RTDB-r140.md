@@ -1,0 +1,159 @@
+# r140 — Firebase Realtime Database вместо MTProto (транспорт сообщений)
+
+> Патч `P140` в `mod/apply-mod.sh` + патчер `mod/kamigram/apply_firebase_rtdb.py`.
+> Всё вшивается в **официальные исходники Telegram** (DrKLO/Telegram, коммит `9552e554`).
+> Отдельного приложения и отдельного кода нет: модифицируется сам клиент Telegram,
+> дизайн и функционал которого остаются нетронутыми.
+
+## Что именно изменилось
+
+Telegram отправляет **любой** запрос в датацентр через одно место —
+`ConnectionsManager.sendRequestInternal()`. Перехват вшит ровно туда, до
+ghost-хука и до `nativeSendRequest`, то есть обработанный запрос в MTProto не
+уходит вообще:
+
+```java
+/* KAMIGRAM_FIREBASE_RTDB_R140 */
+if (org.telegram.messenger.kamigram.KamiGramFbTransport.intercept(currentAccount, object, onComplete)) {
+    return;
+}
+```
+
+| Запрос Telegram                    | Куда уходит теперь                                    |
+|------------------------------------|-------------------------------------------------------|
+| `messages.sendMessage`             | `PUT rooms/{комната}/m/{id}`                          |
+| `messages.editMessage`             | `PATCH` того же узла (`x`, `ed`, `e`)                  |
+| `messages.deleteMessages`          | `PATCH` узла: `del = 1`                                |
+| `messages.setTyping`               | `rooms/{комната}/typing/{uid}`                         |
+| `messages.readHistory`             | `rooms/{комната}/read/{uid}`                           |
+| `account.updateStatus`             | `presence/{uid}`                                       |
+| `updates.getDifference`            | пустой ответ локально — в сеть не идём                 |
+| всё остальное                      | режется (`MTPROTO_KILL=1`), кроме входа и конфига       |
+
+Входящие возвращаются в интерфейс **теми же апдейтами**, которыми Telegram
+кормит `MessagesController`, поэтому список чатов, пузырьки, уведомления,
+счётчики непрочитанного и галочки работают как в оригинале:
+
+| Событие Firebase             | Апдейт в Telegram                                            |
+|------------------------------|--------------------------------------------------------------|
+| новое сообщение              | `TL_updateNewMessage` / `TL_updateNewChannelMessage`          |
+| правка                       | `TL_updateEditMessage` / `TL_updateEditChannelMessage`        |
+| удаление                     | `TL_updateDeleteMessages` / `TL_updateDeleteChannelMessages`  |
+| «печатает»                   | `TL_updateUserTyping` / `TL_updateChatUserTyping`             |
+| собеседник прочитал          | `TL_updateReadHistoryOutbox` (вторые галочки)                 |
+| «в сети» / «был(а)»          | `TL_updateUserStatus`                                         |
+
+Ответ на отправку — `TL_updateShortSentMessage` с нашим id сообщения: это ровно
+тот объект, которым отвечает сервер Telegram, поэтому `SendMessagesHelper`
+сам снимает статус «отправляется», подменяет локальный id и рисует галочку.
+`pts` в ответах всегда `-1`, а входящие отдаются через
+`MessagesController.processUpdateArray()` — серверные счётчики pts/seq не
+трогаются и `getDifference` не запрашивается никогда.
+
+## Раскладка базы
+
+```
+bindings/{authUid}        = { tg: "u12345", t: 1700000000 }   # токен -> uid Telegram
+users/{uid}               = { n, l, u, t, v }                  # имя, фамилия, @username
+presence/{uid}            = { on: true, t: 1700000000 }
+inbox/{uid}/{room}        = { i: id, t: date, d: dialogId, f: uid }   # указатели комнат
+rooms/{room}/meta         = { k: dm|chat|channel, d: dialogId, v, t }
+rooms/{room}/ctr          = 1600000042                         # счётчик id (ETag-CAS)
+rooms/{room}/m/{0000001600000042} = { i, f, u, d, x, k, r, s, e, rid, v, ed, del }
+rooms/{room}/typing/{uid} = { a: "TL_sendMessageTypingAction", t: ms, p: progress }
+rooms/{room}/read/{uid}   = { i: maxId, t: sec }
+rooms/{room}/members/{uid}= { u: userId, t: sec }
+```
+
+* `uid` = `u{Telegram userId}` — поэтому обе стороны вычисляют ключ комнаты
+  одинаково без обращения к серверу: личка `dm_{min}_{max}`, группа `g_{chatId}`,
+  канал `c_{channelId}`.
+* id сообщений начинаются с `1 600 000 000`, чтобы не пересечься с реальной
+  историей Telegram в том же диалоге. Счётчик растёт условной записью
+  (`X-Firebase-ETag` + `if-match`), поэтому два клиента не займут один id.
+* Форматирование текста (жирный, курсив, ссылки, код, цитаты) переживает
+  перелёт: сущности Telegram раскладываются в компактный JSON в поле `e`.
+
+## Транспорт без SDK
+
+Firebase SDK и `google-services.json` не нужны — всё ходит обычным HTTPS:
+
+* чтение/запись: `GET|PUT|PATCH|POST|DELETE {db}/{path}.json`
+* **реалтайм**: `GET {db}/{path}.json` с заголовком `Accept: text/event-stream`
+  — база держит соединение и присылает `put`/`patch`/`keep-alive`/`cancel`
+* доступ: `?auth={idToken}` — анонимный токен добывается REST-ом
+  (`identitytoolkit.googleapis.com/v1/accounts:signUp?key=…`, обновление через
+  `securetoken.googleapis.com/v1/token`)
+* обрывы: экспоненциальный backoff, при переподключении база сама отдаёт
+  полный снимок узла, дубли отсекаются по сохранённому максимуму id
+
+Потоки: один на личный ящик (`inbox/{uid}`), по одному на комнату (до 12,
+приоритет — свежим и открытому чату), по одному на присутствие собеседников
+в личках. Фоновый сервис `KamiGramFbService` (foreground, `specialUse`)
+не даёт реалтайму уснуть: push от Telegram в этом режиме не приходит.
+
+## Что нужно сделать в консоли Firebase (один раз)
+
+Проект `meow-874ce`, база `https://meow-874ce-default-rtdb.europe-west1.firebasedatabase.app`.
+
+1. **Realtime Database → Rules**: вставить `mod/kamigram/firebase/database.rules.json`
+   (доступ по анонимному токену + проверка участника комнаты).
+   Для быстрой проверки подойдёт `database.rules.open.json` (открыто всем) —
+   но тогда базу сможет читать кто угодно, это только на время отладки.
+2. **Authentication → Sign-in method → Anonymous**: включить. Без этого
+   клиент не получит токен и будет ходить без `auth=` (с закрытыми правилами
+   база ответит `cancel`).
+3. Ничего больше не нужно: ни Cloud Messaging, ни Storage, ни Functions.
+
+## Настройки в приложении
+
+Центр Sakura → вкладка «Связь»:
+
+* **Firebase Realtime (вместо MTProto)** — главный тумблер (по умолчанию включён)
+* **Полностью отрезать MTProto** — резать всё, кроме входа
+* **Вход через серверы Telegram** — без сессии Telegram не существует, поэтому
+  по умолчанию включён: вход и `help.getConfig` остаются на MTProto, вся
+  переписка — на Firebase
+* **Состояние Firebase** — сколько потоков живёт, когда было последнее событие,
+  какие комнаты подписаны
+
+## Сборка
+
+```bash
+TG_DIR=/path/to/Telegram APP_NAME=Sakura APP_PACKAGE=com.kami.gram \
+  FIREBASE_RTDB=1 MTPROTO_KILL=1 bash mod/apply-mod.sh
+```
+
+Конфиг проекта можно переопределить переменными `FIREBASE_DB_URL`,
+`FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID`,
+`FIREBASE_SENDER_ID`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_STORAGE_BUCKET`
+(или секретами Actions — они уже проброшены в `build-tgmod.yml`).
+Пустые значения = конфиг, зашитый в `KamiGramFirebase.java`.
+
+Проверка без Gradle и без APK (секунды, на настоящих исходниках Telegram):
+
+```bash
+python3 tools/check_firebase_rtdb.py            # исходники из архива в handoff
+python3 tools/check_firebase_rtdb.py --tg DIR   # на своём клоне DrKLO/Telegram
+```
+
+Скрипт прогоняет патчер, проверяет порядок хуков (Firebase до призрака и до
+`nativeSendRequest`), баланс скобок, статические символы как `P110` и
+идемпотентность повторного прогона.
+
+## Ограничения версии r140 (честно)
+
+* **Медиа не отправляется.** Realtime Database — не файловое хранилище: фото,
+  видео, голосовые и документы в этом режиме не уходят (мгновенный понятный
+  отказ вместо вечного «отправка…»). Следующий шаг — Firebase Storage
+  (`storageBucket` в конфиге уже есть), текст/правки/удаления/«печатает»/
+  «прочитано»/«в сети» работают уже сейчас.
+* **Вход остаётся на серверах Telegram.** Логин, сессия, список контактов и
+  локальная база сообщений — это MTProto-объекты Telegram; вырезать их целиком
+  значит переписать клиент заново. Поэтому `auth.*` и `help.getConfig`
+  пропускаются (тумблер «Вход через серверы Telegram»), а всё остальное режется.
+* **История и медиафайлы не докачиваются** с серверов Telegram, пока MTProto
+  отрезан: то, что уже лежит в локальной базе и кэше, работает как обычно.
+* Группы/каналы: указатели рассылаются известным участникам комнаты
+  (`rooms/{room}/members`), поэтому новый участник подхватывает реалтайм после
+  первого же сообщения в комнату.

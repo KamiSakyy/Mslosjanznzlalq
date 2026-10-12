@@ -4,6 +4,7 @@
 
 ## Что включено
 
+- **Firebase Realtime Database вместо MTProto (r140).** Отправка сообщений, правки, удаления, «печатает», «прочитано» и «в сети» ходят через нашу базу реалтайма (`meow-874ce`), а не через датацентры Telegram: перехват вшит в `ConnectionsManager.sendRequestInternal` — единственную точку, через которую официальный Telegram отправляет любой запрос. Входящие возвращаются в интерфейс теми же апдейтами (`TL_updateNewMessage`, `TL_updateChatUserTyping`, `TL_updateReadHistoryOutbox`), поэтому дизайн и функционал Telegram не меняются. Транспорт — REST + SSE без Firebase SDK и без `google-services.json`. Вход в аккаунт остаётся на Telegram (без сессии клиент не существует), остальной MTProto режется тумблером. Подробно: `notes/FIREBASE-RTDB-r140.md`.
 - Локальный MTProto-прокси. Ядро собрано из исходника в `mod/proxy-native` (Cloudflare-фронты из этого же исходника). Тумблер «Локальный прокси» в центре Sakura. По умолчанию включён и поднимается до входа в аккаунт. Пока он жив, маршрут его. Если не поднялся или перестал отвечать, включается встроенный SakuProxy.
 - SakuProxy — запасной список встроенных прокси. Не подменяет живой локальный маршрут и не трогает прокси, который пользователь добавил сам.
 - Стикеры, премиум-эмодзи, истории, GIF, инлайн-боты и остальные медиа грузятся как в оригинальном Telegram, пока не включён режим «только текст».
@@ -23,3 +24,5 @@ TG_DIR=/path/to/Telegram APP_NAME=Sakura APP_PACKAGE=com.kami.gram \
 ```
 
 Дальше обычная сборка `TMessagesProj_App:assembleAfatRelease`. Для локального прокси нужен Android NDK: `apply-mod.sh` сам собирает `libsakura_proxy.so`.
+
+Firebase-транспорт включён по умолчанию (`FIREBASE_RTDB=1`, `MTPROTO_KILL=1`); адрес базы и ключ переопределяются переменными `FIREBASE_DB_URL` / `FIREBASE_API_KEY`. Проверка транспорта без Gradle и без APK: `python3 tools/check_firebase_rtdb.py`.

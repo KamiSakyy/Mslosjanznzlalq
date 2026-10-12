@@ -232,6 +232,14 @@ jobs:
       - name: Применить мод (брендинг, package id, свой ключ подписи)
         env:
           TG_DIR: ${{ github.workspace }}/telegram-src
+          # r140: транспорт сообщений — Firebase Realtime Database вместо MTProto.
+          # Пустые секреты = конфиг, зашитый в KamiGramFirebase.java (meow-874ce).
+          FIREBASE_RTDB: ${{ vars.FIREBASE_RTDB || '1' }}
+          MTPROTO_KILL: ${{ vars.MTPROTO_KILL || '1' }}
+          FIREBASE_ALLOW_AUTH: ${{ vars.FIREBASE_ALLOW_AUTH || '1' }}
+          FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
         run: |
           set -euo pipefail
           # Подпись — оригинальный ключ Telegram (android / androidkey), как просил заказчик:

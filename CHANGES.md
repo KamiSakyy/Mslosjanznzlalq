@@ -1,3 +1,70 @@
+# r140 — Firebase Realtime Database вместо MTProto: сообщения ходят через нашу базу
+
+> Патч `P140` (`mod/apply-mod.sh`), патчер `mod/kamigram/apply_firebase_rtdb.py`,
+> классы `KamiGramFirebase` / `KamiGramRtdb` / `KamiGramFbTransport` /
+> `KamiGramFbRealtime` / `KamiGramFbService`, проверка `tools/check_firebase_rtdb.py`,
+> правила базы `mod/kamigram/firebase/database.rules.json`,
+> описание `notes/FIREBASE-RTDB-r140.md`.
+
+## Что сделано
+
+- **MTProto больше не переносит переписку.** Перехват вшит в официальный
+  `ConnectionsManager.sendRequestInternal()` — единственное место, через которое
+  официальный Telegram отправляет любой запрос в датацентр. Он стоит ДО ghost-хука
+  и ДО `nativeSendRequest`: обработанный запрос в сеть Telegram не уходит вовсе.
+- **Отправка сообщений через реалтайм.** `messages.sendMessage` -> `PUT
+  rooms/{комната}/m/{id}`, `editMessage` -> `PATCH` узла, `deleteMessages` ->
+  `del = 1`, `setTyping` -> `typing/{uid}`, `readHistory` -> `read/{uid}`,
+  `account.updateStatus` -> `presence/{uid}`, `updates.getDifference` -> пустой
+  ответ локально. Всё остальное режется тумблером «Полностью отрезать MTProto».
+- **Входящие — теми же апдейтами Telegram.** `MessagesController.processUpdateArray()`
+  получает `TL_updateNewMessage`, `TL_updateEditMessage`, `TL_updateDeleteMessages`,
+  `TL_updateUserTyping`, `TL_updateChatUserTyping`, `TL_updateReadHistoryOutbox`,
+  `TL_updateUserStatus`. Список чатов, пузырьки, уведомления, непрочитанные и
+  галочки работают как в оригинале — дизайн и функционал не менялись.
+- **Ответ на отправку — `TL_updateShortSentMessage`** с нашим id: это ровно тот
+  объект, которым отвечает сервер Telegram, поэтому `SendMessagesHelper` сам
+  снимает «отправляется», подменяет локальный id и рисует галочку. `pts = -1`,
+  входящие идут через `processUpdateArray`, то есть серверные счётчики pts/seq не
+  ломаются и `getDifference` не запрашивается никогда.
+- **Реалтайм без SDK.** REST + SSE (`Accept: text/event-stream`), анонимный токен
+  через `identitytoolkit`/`securetoken`, условная запись `X-Firebase-ETag` +
+  `if-match` для счётчика id, backoff и полный снимок узла при переподключении.
+  Ни Firebase SDK, ни `google-services.json`, ни новых Gradle-зависимостей.
+- **Комнаты считаются без сервера.** uid = `u{Telegram userId}`, личка
+  `dm_{min}_{max}`, группа `g_{chatId}`, канал `c_{channelId}` — обе стороны
+  получают один ключ. id сообщений начинаются с 1 600 000 000, чтобы не
+  пересечься с реальной историей Telegram в том же диалоге.
+- **Форматирование переживает перелёт:** жирный, курсив, ссылки, код, цитаты
+  раскладываются в компактный JSON и собираются обратно в `TLRPC.MessageEntity`.
+- **Фоновый сервис `KamiGramFbService`** (foreground, `specialUse`, wakelock,
+  watchdog 20 с) держит потоки живыми: push от Telegram в этом режиме не приходит.
+- **Тумблеры в центре Sakura** (вкладка «Связь»): «Firebase Realtime (вместо
+  MTProto)», «Полностью отрезать MTProto», «Вход через серверы Telegram» и
+  строка «Состояние Firebase» (потоки, последнее событие, комнаты).
+- **Вход в аккаунт остаётся на Telegram** (`auth.*`, `help.getConfig`): без
+  сессии клиент не существует. Всё прочее режется.
+- **Проверка без Gradle:** `tools/check_firebase_rtdb.py` за секунды прогоняет
+  патчер на настоящих исходниках Telegram (берёт их из `TG_DIR` или из архива в
+  `handoff/sources`), проверяет порядок хуков, баланс скобок, статические символы
+  как `P110` и идемпотентность. Прогон: `FIREBASE-CHECK: OK`.
+- Workflow `build-tgmod.yml` пробрасывает `FIREBASE_RTDB`, `MTPROTO_KILL`,
+  `FIREBASE_ALLOW_AUTH`, `FIREBASE_DB_URL`, `FIREBASE_API_KEY`,
+  `FIREBASE_PROJECT_ID` (пустые секреты = конфиг, зашитый в коде).
+
+## Что нужно сделать в консоли Firebase (один раз)
+
+1. Realtime Database -> Rules: вставить `mod/kamigram/firebase/database.rules.json`.
+2. Authentication -> Sign-in method -> Anonymous: включить.
+
+## Ограничения r140
+
+- Медиа (фото/видео/голосовые/файлы) в этом режиме не отправляется: Realtime
+  Database — не файловое хранилище. Отказ мгновенный и понятный, вместо вечного
+  «отправка…». Следующий шаг — Firebase Storage (`storageBucket` в конфиге есть).
+- История и медиафайлы не докачиваются с серверов Telegram, пока MTProto отрезан;
+  то, что уже лежит в локальной базе и кэше, работает как обычно.
+
 # r95 — сборка доходит до APK: недостающие классы Sakura, ImageMagick и диагностика до Gradle
 
 > Патчер: `P110` + правка `P100` (`mod/apply-mod.sh`), workflow `build-tgmod.yml`.

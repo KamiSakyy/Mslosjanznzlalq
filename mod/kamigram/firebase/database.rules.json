@@ -1,0 +1,53 @@
+{
+  "rules": {
+    ".read": "auth != null",
+    ".write": "auth != null",
+
+    "bindings": {
+      "$authUid": {
+        ".read": "auth != null && auth.uid === $authUid",
+        ".write": "auth != null && auth.uid === $authUid && newData.child('tg').isString()"
+      }
+    },
+
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('bindings').child(auth.uid).child('tg').val() === $uid"
+      }
+    },
+
+    "presence": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('bindings').child(auth.uid).child('tg').val() === $uid"
+      }
+    },
+
+    "inbox": {
+      "$uid": {
+        ".read": "auth != null && root.child('bindings').child(auth.uid).child('tg').val() === $uid",
+        ".write": "auth != null"
+      }
+    },
+
+    "rooms": {
+      "$room": {
+        ".read": "auth != null && (data.child('members').child(root.child('bindings').child(auth.uid).child('tg').val()).exists() || root.child('bindings').child(auth.uid).child('tg').val() === $room.replace('dm_', '').split('_')[0])",
+        ".write": "auth != null",
+        "ctr":  { ".validate": "newData.isNumber()" },
+        "meta": { ".validate": "newData.hasChildren()" },
+        "m": {
+          "$mid": {
+            ".validate": "newData.hasChildren(['i','f','d']) && newData.child('i').isNumber() && newData.child('f').isString()"
+          }
+        },
+        "typing": { "$uid": { ".validate": "newData.hasChildren(['a','t'])" } },
+        "read":   { "$uid": { ".validate": "newData.hasChildren(['i','t'])" } },
+        "members":{ "$uid": { ".validate": "newData.hasChildren(['u'])" } }
+      }
+    },
+
+    "meta": { ".read": "auth != null", ".write": "auth != null" }
+  }
+}

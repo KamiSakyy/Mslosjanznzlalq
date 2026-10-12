@@ -41,6 +41,13 @@
 #     SMART_PROXY          1 = прокси из буфера сам вкл/выкл по состоянию связи [1]
 #     KEYSTORE_B64         base64 от .jks, если нужна своя подпись       [пусто]
 #     KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD — для своей подписи   [пусто]
+#     FIREBASE_RTDB        1 = транспорт сообщений через Firebase Realtime DB  [1]
+#     MTPROTO_KILL         1 = резать MTProto целиком (кроме входа)            [1]
+#     FIREBASE_ALLOW_AUTH  1 = вход/конфиг Telegram разрешены                  [1]
+#     FIREBASE_DB_URL      адрес Realtime Database (пусто = зашит в коде)
+#     FIREBASE_API_KEY     api-ключ приложения Firebase (анонимный вход)
+#     FIREBASE_PROJECT_ID / FIREBASE_APP_ID / FIREBASE_SENDER_ID
+#     FIREBASE_AUTH_DOMAIN / FIREBASE_STORAGE_BUCKET — остальные поля конфига
 # =============================================================================
 
 set -Eeuo pipefail
@@ -77,6 +84,18 @@ SMART_PROXY=${SMART_PROXY:-1}             # прокси из буфера са�
 ZERO_TRAFFIC=${ZERO_TRAFFIC:-1}           # traffic policy: stickers/premium emoji/GIFs only; ordinary media stays native
 IOS_DESIGN=${IOS_DESIGN:-1}               # iOS-дизайн Sakura кодом (скругления, пилюля таба)
 BUILD_LEAN=${BUILD_LEAN:-1}               # без debug-инфо в native, heap 5 ГБ (быстрее и легче)
+# r140: Firebase Realtime Database ВМЕСТО серверов Telegram как транспорт
+# сообщений. Пустые значения — конфиг зашит в KamiGramFirebase.java.
+FIREBASE_RTDB=${FIREBASE_RTDB:-1}             # 1 = сообщения ходят через Firebase Realtime
+MTPROTO_KILL=${MTPROTO_KILL:-1}               # 1 = резать MTProto (кроме входа в аккаунт)
+FIREBASE_ALLOW_AUTH=${FIREBASE_ALLOW_AUTH:-1} # 1 = вход/конфиг через Telegram разрешены
+FIREBASE_DB_URL=${FIREBASE_DB_URL:-}
+FIREBASE_API_KEY=${FIREBASE_API_KEY:-}
+FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-}
+FIREBASE_APP_ID=${FIREBASE_APP_ID:-}
+FIREBASE_SENDER_ID=${FIREBASE_SENDER_ID:-}
+FIREBASE_AUTH_DOMAIN=${FIREBASE_AUTH_DOMAIN:-}
+FIREBASE_STORAGE_BUCKET=${FIREBASE_STORAGE_BUCKET:-}
 KEYSTORE_B64=${KEYSTORE_B64:-}
 KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:-}
 KEY_ALIAS=${KEY_ALIAS:-}
@@ -2057,6 +2076,12 @@ MOD_FLAT_UI=$FLAT_UI
 MOD_AUTO_PROXY=$AUTO_PROXY
 MOD_DROP_APPINDEXING=$DROP_APPINDEXING
 MOD_IOS_UI=$IOS_UI
+MOD_FIREBASE_RTDB=$FIREBASE_RTDB
+MOD_MTPROTO_KILL=$MTPROTO_KILL
+MOD_FIREBASE_ALLOW_AUTH=$FIREBASE_ALLOW_AUTH
+FIREBASE_PROJECT=${FIREBASE_PROJECT_ID:-meow-874ce}
+FIREBASE_DATABASE_URL=${FIREBASE_DB_URL:-https://meow-874ce-default-rtdb.europe-west1.firebasedatabase.app}
+FIREBASE_TRANSPORT=Realtime Database REST + SSE (без Firebase SDK и google-services.json)
 DESIGN_VERSION=Sakura (stock Telegram themes only; no custom attheme or forced recolor)
 MOD_GHOST_MODE=$GHOST_MODE
 MOD_NO_RESTRICTIONS=$NO_RESTRICTIONS
@@ -3459,6 +3484,73 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     ok "P137: скрытый кэш — разбивка приложения, данных и cache, очистка без выхода"
 else
     skip "P137 отключено (ZERO_TRAFFIC=0)"
+fi
+
+# =============================================================================
+# P140. r140 — FIREBASE REALTIME ВМЕСТО MTProto.
+#       Транспорт сообщений уходит в нашу Realtime Database: отправка, правки,
+#       удаления, «печатает», «прочитано» и «в сети» — всё через реалтайм.
+#       Перехват стоит в ConnectionsManager.sendRequestInternal — единственной
+#       точке, через которую официальный Telegram отправляет любой запрос в
+#       датацентр. Дизайн и функционал Telegram не меняются: ответы запросам и
+#       входящие апдейты собираются теми же TL-объектами, что и от серверов
+#       Telegram. Вход в аккаунт остаётся на Telegram (FIREBASE_ALLOW_AUTH=1):
+#       без сессии клиент не существует.
+# =============================================================================
+if [ "$FIREBASE_RTDB" = "1" ]; then
+    [ -f "$KAMIGRAM_SRC/apply_firebase_rtdb.py" ] || die "P140: нет apply_firebase_rtdb.py"
+    for f in KamiGramFirebase KamiGramRtdb KamiGramFbTransport KamiGramFbRealtime KamiGramFbService; do
+        [ -f "$KAMIGRAM_SRC/$f.java" ] || die "P140: нет $f.java в mod/kamigram"
+    done
+    FIREBASE_DB_URL="$FIREBASE_DB_URL" \
+    FIREBASE_API_KEY="$FIREBASE_API_KEY" \
+    FIREBASE_PROJECT_ID="$FIREBASE_PROJECT_ID" \
+    FIREBASE_APP_ID="$FIREBASE_APP_ID" \
+    FIREBASE_SENDER_ID="$FIREBASE_SENDER_ID" \
+    FIREBASE_AUTH_DOMAIN="$FIREBASE_AUTH_DOMAIN" \
+    FIREBASE_STORAGE_BUCKET="$FIREBASE_STORAGE_BUCKET" \
+        python3 "$KAMIGRAM_SRC/apply_firebase_rtdb.py" "$TG_DIR" \
+        || die "P140: транспорт Firebase не встал"
+
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    has "$JAVA_ROOT/org/telegram/tgnet/ConnectionsManager.java" "KamiGramFbTransport.intercept(currentAccount, object, onComplete)" \
+        || die "P140: перехват не в ConnectionsManager"
+    has "$KAMI_PKG/KamiGramFbTransport.java" "TL_updateShortSentMessage" \
+        || die "P140: транспорт не отвечает как сервер Telegram"
+    has "$KAMI_PKG/KamiGramFbRealtime.java" "processUpdateArray" \
+        || die "P140: входящие не отдаются в MessagesController"
+    has "$KAMI_PKG/KamiGramRtdb.java" "text/event-stream" \
+        || die "P140: клиент базы не умеет реалтайм (SSE)"
+    has "$KAMI_PKG/KamiGramConfig.java" "KEY_FIREBASE_RTDB" \
+        || die "P140: нет тумблера Firebase в настройках"
+    has "$KAMI_PKG/KamiGramCenter.java" "Firebase Realtime" \
+        || die "P140: тумблер не виден в центре Sakura"
+    grep -q "kamigram.KamiGramFbService" "$TG_DIR/TMessagesProj/src/main/AndroidManifest.xml" \
+        || die "P140: сервис реалтайма не в манифесте"
+
+    # MTPROTO_KILL=0 — режим отладки: MTProto остаётся живым, Firebase работает
+    # параллельно. Дефолт тумблера «Полностью отрезать MTProto» снимается.
+    if [ "$MTPROTO_KILL" != "1" ]; then
+        python3 - "$KAMI_PKG/KamiGramConfig.java" <<'PY' || die "P140: не удалось оставить MTProto живым"
+import io, sys
+path = sys.argv[1]
+src = io.open(path, encoding='utf-8').read()
+old = """        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_KILL_MTPROTO.equals(key)
+            || KEY_FIREBASE_ALLOW_AUTH.equals(key)) {"""
+new = """        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_ALLOW_AUTH.equals(key)) {"""
+if old not in src:
+    sys.stderr.write('P140: якорь дефолта Firebase не найден\n')
+    sys.exit(1)
+io.open(path, 'w', encoding='utf-8').write(src.replace(old, new, 1))
+PY
+        warn "P140: MTProto НЕ режется (MTPROTO_KILL=0) — Firebase дублирует переписку"
+    fi
+    if [ "$FIREBASE_ALLOW_AUTH" != "1" ]; then
+        warn "P140: вход через серверы Telegram запрещён — без сессии аккаунта не будет"
+    fi
+    ok "P140 r140: FIREBASE REALTIME вместо MTProto — отправка/приём, «печатает», «прочитано», «в сети» через нашу базу (MTProto режется: $MTPROTO_KILL, вход разрешён: $FIREBASE_ALLOW_AUTH)"
+else
+    skip "P140 Firebase Realtime отключён (FIREBASE_RTDB=0): сообщения идут через серверы Telegram"
 fi
 
 # P110. r95 — статическая проверка символов перед Gradle.

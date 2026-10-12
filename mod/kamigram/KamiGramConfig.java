@@ -122,6 +122,27 @@ public final class KamiGramConfig {
     /** Тихая отправка (без звука). */
     public static final String KEY_SILENT_SEND = "kamigram_silent_send";
 
+    // ------------------------------------------------------------- r140: Firebase Realtime
+    /**
+     * Firebase Realtime Database ВМЕСТО серверов Telegram: отправка сообщений,
+     * «печатает», «прочитано», «в сети» и входящие ходят через нашу базу
+     * реалтайма. Дизайн и функционал Telegram не меняются — меняется только
+     * транспорт (см. KamiGramFbTransport / KamiGramFbRealtime).
+     */
+    public static final String KEY_FIREBASE_RTDB = "kamigram_firebase_rtdb";
+    /** Резать MTProto: к серверам Telegram не уходит ничего, кроме входа. */
+    public static final String KEY_FIREBASE_KILL_MTPROTO = "kamigram_firebase_kill_mtproto";
+    /** Вход в аккаунт разрешён через Telegram (без сессии Telegram не существует). */
+    public static final String KEY_FIREBASE_ALLOW_AUTH = "kamigram_firebase_allow_auth";
+    /** Адрес Realtime Database (пусто — зашитый в сборку). */
+    public static final String KEY_FIREBASE_DB_URL = "kamigram_firebase_db_url";
+    /** API-ключ проекта Firebase (пусто — зашитый в сборку). */
+    public static final String KEY_FIREBASE_API_KEY = "kamigram_firebase_api_key";
+    /** Служебное: id установки, анонимный токен и его refresh. */
+    public static final String KEY_FIREBASE_INSTALL_ID = "kamigram_firebase_install_id";
+    public static final String KEY_FIREBASE_TOKEN = "kamigram_firebase_token";
+    public static final String KEY_FIREBASE_REFRESH_TOKEN = "kamigram_firebase_refresh_token";
+
     // ------------------------------------------------------------- r68
     /** Группы и каналы со свыше 500 непрочитанных сами уходят в архив. */
     public static final String KEY_AUTO_ARCHIVE = "kamigram_auto_archive";
@@ -297,6 +318,13 @@ public final class KamiGramConfig {
            По умолчанию НЕ загружаются стикеры, премиум-эмодзи и истории.
            r132: из тумблеров по умолчанию включён только локальный прокси.
            Категории поиска остаются включёнными — выдача как в оригинале. */
+        /* r140: Firebase Realtime — основной транспорт мода, поэтому включён
+           по умолчанию вместе с полной обрезкой MTProto. Вход в аккаунт
+           остаётся разрешён: без сессии Telegram не существует. */
+        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_KILL_MTPROTO.equals(key)
+            || KEY_FIREBASE_ALLOW_AUTH.equals(key)) {
+            return true;
+        }
         if (KEY_WS_PROXY.equals(key)) {
             return true;
         }
@@ -353,6 +381,9 @@ public final class KamiGramConfig {
                         KamiGramBuiltinProxy.engageFallback(context);
                     }
                 }
+            } else if (KEY_FIREBASE_RTDB.equals(key)) {
+                /* r140: тумблер Firebase сразу поднимает или снимает реалтайм. */
+                KamiGramFirebase.onEnabledChanged(value);
             } else if (KEY_SMOOTH_ANIMATIONS.equals(key) || KEY_ALLOW_BLUR.equals(key)
                 || KEY_NO_GIFS.equals(key)) {
                 KamiGramOptimize.apply();
@@ -646,6 +677,23 @@ public final class KamiGramConfig {
 
     public static void markForceSmsResent() {
         forceSmsResent = true;
+    }
+
+    // ------------------------------------------------------------------ r140: Firebase
+
+    /** Firebase Realtime Database вместо серверов Telegram. */
+    public static boolean firebaseRealtime() {
+        return value(KEY_FIREBASE_RTDB);
+    }
+
+    /** MTProto режется полностью (кроме входа в аккаунт). */
+    public static boolean firebaseKillMtproto() {
+        return value(KEY_FIREBASE_KILL_MTPROTO);
+    }
+
+    /** Вход и конфиг Telegram разрешены даже при включённом Firebase. */
+    public static boolean firebaseAllowAuth() {
+        return value(KEY_FIREBASE_ALLOW_AUTH);
     }
 
     // ------------------------------------------------------------------ r70

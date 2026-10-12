@@ -202,6 +202,15 @@ public final class KamiGramCenter {
         card(root, context, new Row[]{
             Row.toggle("Режим «только текст»", KamiGramConfig.KEY_TEXT_ONLY, onChanged)
         });
+        /* r140: Firebase Realtime Database вместо серверов Telegram. Транспорт
+           сообщений уходит в нашу базу, интерфейс остаётся телеграмовским. */
+        card(root, context, new Row[]{
+            Row.toggle("Firebase Realtime (вместо MTProto)", KamiGramConfig.KEY_FIREBASE_RTDB, onChanged),
+            Row.toggle("Полностью отрезать MTProto", KamiGramConfig.KEY_FIREBASE_KILL_MTPROTO, onChanged),
+            Row.toggle("Вход через серверы Telegram", KamiGramConfig.KEY_FIREBASE_ALLOW_AUTH, onChanged),
+            Row.action("Состояние Firebase", () -> KamiGramUi.notify(context,
+                KamiGramFirebase.statusLine() + "\nКомнаты: " + KamiGramFbRealtime.roomsLine()))
+        });
     }
 
     // ------------------------------------------------------------------ ПРИВАТНОСТЬ
