@@ -75,6 +75,9 @@ public final class KamiGramAnimeStore {
 
     /** Сохранённое сообщение: текст + цитаты + клавиатура. */
     public static final class Msg {
+        public Msg() {
+        }
+
         public int id;
         public boolean out;
         public int date;
@@ -89,6 +92,9 @@ public final class KamiGramAnimeStore {
 
     /** Элемент списков: релиз + прогресс. */
     public static final class Entry {
+        public Entry() {
+        }
+
         public int id;
         public String name = "";
         public int episode;
