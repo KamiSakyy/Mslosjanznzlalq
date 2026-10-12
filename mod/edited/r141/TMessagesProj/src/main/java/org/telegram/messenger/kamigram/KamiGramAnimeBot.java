@@ -1,0 +1,3235 @@
+package org.telegram.messenger.kamigram;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+
+import org.telegram.messenger.AccountInstance;
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.SendMessagesHelper;
+import org.telegram.messenger.utils.tlutils.TLKeyboardHelper;
+import org.telegram.messenger.UserConfig;
+import org.telegram.tgnet.RequestDelegate;
+import org.telegram.tgnet.TLObject;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.tl.TL_account;
+import org.telegram.tgnet.tl.TL_bots;
+import org.telegram.tgnet.tl.TL_keyboard;
+import org.telegram.messenger.browser.Browser;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ChatActivity;
+import org.telegram.ui.LaunchActivity;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * r138: локальный бот @anime — «Смотреть аниме».
+ * r140: +Шикимори (календарь выхода серий, кадры, связанное), постеры и
+ * превью прямо в чате родным конвейером фото, в сетке серий видно
+ * выбранную (▶), длительность серий — в секундах, как отдаёт API.
+ * r141: серия — сразу прикреплённое видео (тап играет, кнопки «Смотреть»
+ * больше нет; серии и качество переключают это же видео), инлайн-поиск
+ * @anime из любого чата.
+ *
+ * Это ОБЫЧНЫЙ чат Telegram: родной ChatActivity, родные инлайн-кнопки,
+ * родная reply-клавиатура, родной список диалогов и профиль. Никакого своего
+ * дизайна — весь UI рисует сам Telegram. Бот существует только в этом моде:
+ * пользователь, история и все ответы живут на устройстве, аниме-данные —
+ * из публичного Aniliberty API v1. Сервер Telegram о боте не знает: все
+ * запросы в его сторону отвечаются локально в ConnectionsManager.
+ *
+ * Протокол callback-кнопок (<=64 байт):
+ *   m меню · cat каталог · prof профиль · sea поиск-подсказка · rnd случайка
+ *   rec рекомендации · sch расписание · new[:P] новые · hot сейчас смотрят
+ *   top топ онгоингов · cont продолжить · mov[:P] фильмы · ong[:P] онгоинги
+ *   pop[:P] популярное · gen жанры · g<ID>[:P] жанр · a<ID>[:EP] страница аниме
+ *   e<ID>:<ord> серия · h<ID>:<ord>:<q> HLS в плеер · pg<ID> страница в браузере
+ *   q<ID>:<ord>:<q> качество+смотреть · t<ID> торренты · w/p/d<ID> списки
+ *   x<ID>:<w|p|d> убрать из списка · lw/lp/ld списки · don донат
+ *   goto<ID> перейти к серии · seap:P страница поиска
+ *   shcal календарь Шикимори · s<ID> страница Шикимори
+ *   sw<ID> смотреть с Шикимори · ss<ID>[:a<AID>] кадры
+ *   sr<ID>[:a<AID>] связанное
+ *   r141: e<ID>:<ord>[:<pg>] серия-видео (переключает видео на месте),
+ *   q<ID>:<ord>:<q> качество (переключает видео на месте), h — старые кнопки
+ */
+public final class KamiGramAnimeBot {
+
+    public static final long BOT_ID = 777000100200L;
+    public static final String BOT_USERNAME = "anime";
+    public static final String BOT_NAME = "Смотреть аниме";
+
+    private static final int PAGE_SIZE = 10;
+    private static final int EP_PER_PAGE = 12;
+
+    private static volatile TLRPC.User cachedUser;
+    private static final Map<Integer, String> lastQuery = new HashMap<>();
+    private static final Map<Integer, Integer> shikiToAnilib = new HashMap<>();
+    private static final Map<Integer, KamiGramAnimeApi.Detail> detailCache = new HashMap<>();
+    private static final Map<Integer, KamiGramAnimeApi.Release> releaseCache = new HashMap<>();
+
+    private KamiGramAnimeBot() {
+    }
+
+    // ------------------------------------------------------------ идентификаторы
+
+    public static boolean isBotDialog(long dialogId) {
+        return dialogId == BOT_ID;
+    }
+
+    public static boolean isBotMessage(MessageObject message) {
+        try {
+            return message != null && message.getDialogId() == BOT_ID;
+        } catch (Throwable ignore) {
+            return false;
+        }
+    }
+
+    public static boolean isAnimeUsername(String username) {
+        return username != null && BOT_USERNAME.equalsIgnoreCase(username.trim());
+    }
+
+    /** Только чистая ссылка на пользователя; бот-ссылки с параметрами не трогаем. */
+    public static boolean isAnimeLink(String username, String group, String sticker,
+                                     String emoji, String botUser, String botChat,
+                                     String botChatAdminParams, String message,
+                                     String contactToken, String folderSlug) {
+        if (!isAnimeUsername(username)) {
+            return false;
+        }
+        return group == null && sticker == null && emoji == null && botUser == null
+            && botChat == null && botChatAdminParams == null && message == null
+            && contactToken == null && folderSlug == null;
+    }
+
+    // ------------------------------------------------------------ пользователь
+
+    public static TLRPC.User getBotUser() {
+        try {
+            if (cachedUser == null) {
+                synchronized (KamiGramAnimeBot.class) {
+                    if (cachedUser == null) {
+                        final TLRPC.TL_user u = new TLRPC.TL_user();
+                        u.id = BOT_ID;
+                        u.first_name = BOT_NAME;
+                        u.last_name = "";
+                        u.username = BOT_USERNAME;
+                        u.bot = true;
+                        u.bot_inline_placeholder = "Поиск аниме…";
+                        u.verified = true;
+                        u.support = false;
+                        u.restricted = false;
+                        u.deleted = false;
+                        u.min = false;
+                        u.contact = false;
+                        u.mutual_contact = false;
+                        u.bot_chat_history = false;
+                        u.bot_nochats = false;
+                        u.access_hash = 0;
+                        u.photo = null;
+                        u.status = new TLRPC.TL_userStatusRecently();
+                        cachedUser = u;
+                    }
+                }
+            }
+            return cachedUser;
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+            return null;
+        }
+    }
+
+    /** Кладём бота в кэш контроллера, чтобы прямые чтения словаря тоже работали. */
+    private static void ensureKnown(int account) {
+        try {
+            final MessagesController mc = MessagesController.getInstance(account);
+            if (mc != null) {
+                // всегда кладём в словарь: прямые чтения users.get тоже должны
+                // находить бота (putUser по тому же id идемпотентен)
+                mc.putUser(getBotUser(), false);
+            }
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    private static TLRPC.TL_botCommand cmd(String command, String description) {
+        final TLRPC.TL_botCommand c = new TLRPC.TL_botCommand();
+        c.command = command;
+        c.description = description;
+        return c;
+    }
+
+    /** Ответ на users.getFullUser: профиль, описание, команды для кнопки меню. */
+    public static TLRPC.TL_users_userFull getBotFull() {
+        final TLRPC.TL_users_userFull res = new TLRPC.TL_users_userFull();
+        try {
+            final TLRPC.TL_userFull full = new TLRPC.TL_userFull();
+            full.user = getBotUser();
+            full.about = "⛩ Смотреть аниме прямо в Telegram\n\n"
+                + "1900+ тайтлов с русской озвучкой AniLibria: онгоинги, "
+                + "фильмы, топы и расписание выхода серий. Качества 1080p, "
+                + "720p и 480p, торренты и личные списки.\n\n"
+                + "Напишите название аниме или нажмите /menu";
+            full.notify_settings = new TLRPC.TL_peerNotifySettings();
+            final TL_bots.TL_botInfo info = new TL_bots.TL_botInfo();
+            info.description = full.about;
+            info.commands = new ArrayList<>();
+            info.commands.add(cmd("start", "главное меню"));
+            info.commands.add(cmd("menu", "главное меню"));
+            info.commands.add(cmd("catalog", "каталог аниме"));
+            info.commands.add(cmd("search", "поиск по названию"));
+            info.commands.add(cmd("random", "случайное аниме"));
+            full.bot_info = info;
+            res.full_user = full;
+            res.users = new ArrayList<>();
+            res.users.add(getBotUser());
+            res.chats = new ArrayList<>();
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+        return res;
+    }
+
+    // ------------------------------------------------------------ диалог в списке
+
+    private static TLRPC.TL_dialog fakeDialog(int account) {
+        final TLRPC.TL_dialog d = new TLRPC.TL_dialog();
+        d.id = BOT_ID;
+        d.folder_id = KamiGramAnimeStore.folder(account);
+        d.unread_count = 0;
+        d.unread_mentions_count = 0;
+        final List<KamiGramAnimeStore.Msg> hist = KamiGramAnimeStore.history(account);
+        if (!hist.isEmpty()) {
+            final KamiGramAnimeStore.Msg last = hist.get(hist.size() - 1);
+            d.top_message = last.id;
+            d.last_message_date = last.date;
+            d.read_inbox_max_id = last.id;
+            d.read_outbox_max_id = last.id;
+        } else {
+            d.top_message = 0;
+            d.last_message_date = (int) (System.currentTimeMillis() / 1000L);
+        }
+        return d;
+    }
+
+    /**
+     * Подмешиваем бота в список диалогов папки (вызывается из getDialogs —
+     * список живой, мутация видна всем читателям).
+     */
+    public static ArrayList<TLRPC.Dialog> injectDialog(int account, int folderId,
+                                                        ArrayList<TLRPC.Dialog> dialogs) {
+        try {
+            ensureKnown(account);
+            final MessagesController mc = MessagesController.getInstance(account);
+            TLRPC.Dialog ours = null;
+            for (int i = 0; dialogs != null && i < dialogs.size(); i++) {
+                if (dialogs.get(i) != null && dialogs.get(i).id == BOT_ID) {
+                    ours = dialogs.get(i);
+                    break;
+                }
+            }
+            if (KamiGramAnimeStore.isHidden(account)) {
+                if (ours != null) {
+                    dialogs.remove(ours);
+                }
+                if (mc != null) {
+                    mc.dialogs_dict.remove(BOT_ID);
+                    mc.dialogMessage.remove(BOT_ID);
+                }
+                return dialogs;
+            }
+            if (folderId != KamiGramAnimeStore.folder(account)) {
+                if (ours != null) {
+                    dialogs.remove(ours);
+                }
+                return dialogs;
+            }
+            ensureSeeded(account);
+            final TLRPC.TL_dialog fresh = fakeDialog(account);
+            if (ours == null) {
+                // вставка с сохранением порядка по дате
+                int pos = dialogs.size();
+                for (int i = 0; i < dialogs.size(); i++) {
+                    final TLRPC.Dialog d = dialogs.get(i);
+                    if (d != null && d.last_message_date < fresh.last_message_date) {
+                        pos = i;
+                        break;
+                    }
+                }
+                dialogs.add(pos, fresh);
+                ours = fresh;
+            } else {
+                ours.top_message = fresh.top_message;
+                ours.last_message_date = fresh.last_message_date;
+            }
+            if (mc != null) {
+                mc.dialogs_dict.put(BOT_ID, ours);
+                final List<KamiGramAnimeStore.Msg> hist = KamiGramAnimeStore.history(account);
+                if (!hist.isEmpty()) {
+                    // без раскладки: getDialogs иногда зовут с фона, ячейка доложит сама
+                    final MessageObject prev =
+                        buildMessage(account, hist.get(hist.size() - 1), false);
+                    if (prev != null) {
+                        final ArrayList<MessageObject> preview = new ArrayList<>(1);
+                        preview.add(prev);
+                        mc.dialogMessage.put(BOT_ID, preview);
+                    }
+                } else {
+                    mc.dialogMessage.remove(BOT_ID);
+                }
+            }
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+        return dialogs;
+    }
+
+    /** Удаление чата: история стирается, бот прячется из списка. */
+    public static void deleteChat(int account) {
+        try {
+            KamiGramAnimeStore.clearHistory(account);
+            KamiGramAnimeStore.setHidden(account, true);
+            KamiGramAnimeStore.setAwait(account, "");
+            final MessagesController mc = MessagesController.getInstance(account);
+            if (mc != null) {
+                mc.dialogs_dict.remove(BOT_ID);
+                mc.dialogMessage.remove(BOT_ID);
+                for (int folder = 0; folder <= 1; folder++) {
+                    try {
+                        final ArrayList<TLRPC.Dialog> list = mc.getDialogs(folder);
+                        for (int i = list.size() - 1; i >= 0; i--) {
+                            if (list.get(i) != null && list.get(i).id == BOT_ID) {
+                                list.remove(i);
+                            }
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                }
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    NotificationCenter.getInstance(account)
+                        .postNotificationName(NotificationCenter.dialogsNeedReload);
+                } catch (Throwable t) {
+                    KamiGramLog.e(t);
+                }
+            });
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    /** Архив/папки: бот переезжает локально, серверу ничего не шлём. */
+    public static void setFolder(int account, int folderId) {
+        try {
+            KamiGramAnimeStore.setHidden(account, false);
+            KamiGramAnimeStore.setFolder(account, folderId);
+            final MessagesController mc = MessagesController.getInstance(account);
+            if (mc != null) {
+                final TLRPC.Dialog d = mc.dialogs_dict.get(BOT_ID);
+                if (d != null) {
+                    d.folder_id = folderId;
+                }
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    NotificationCenter.getInstance(account)
+                        .postNotificationName(NotificationCenter.dialogsNeedReload);
+                } catch (Throwable t) {
+                    KamiGramLog.e(t);
+                }
+            });
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    // ------------------------------------------------------------ открытие чата
+
+    private static void prepareOpen(int account) {
+        KamiGramAnimeStore.setHidden(account, false);
+        ensureKnown(account);
+        ensureSeeded(account);
+        // прогреваем запись диалога (хук в getDialogs положит её в словарь)
+        try {
+            final MessagesController mc = MessagesController.getInstance(account);
+            if (mc != null) {
+                mc.getDialogs(KamiGramAnimeStore.folder(account));
+            }
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    public static void openBotChat(LaunchActivity activity, int account) {
+        try {
+            if (activity == null) {
+                return;
+            }
+            prepareOpen(account);
+            final Bundle args = new Bundle();
+            args.putLong("user_id", BOT_ID);
+            activity.presentFragment(new ChatActivity(args));
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    public static void openBotChat(BaseFragment fragment, int account) {
+        try {
+            if (fragment == null) {
+                return;
+            }
+            prepareOpen(account);
+            final Bundle args = new Bundle();
+            args.putLong("user_id", BOT_ID);
+            fragment.presentFragment(new ChatActivity(args));
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    /** Открытие из центра Sakura. */
+    public static void openFromCenter(Context context) {
+        try {
+            final Activity activity = AndroidUtilities.findActivity(context);
+            if (!(activity instanceof LaunchActivity)) {
+                return;
+            }
+            final int account = UserConfig.selectedAccount;
+            prepareOpen(account);
+            final Bundle args = new Bundle();
+            args.putLong("user_id", BOT_ID);
+            ((LaunchActivity) activity).presentFragment(new ChatActivity(args));
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    // ------------------------------------------------------------ сообщения: сборка
+
+    private static int now() {
+        return (int) (System.currentTimeMillis() / 1000L);
+    }
+
+    private static TLRPC.TL_peerUser peerBot() {
+        final TLRPC.TL_peerUser p = new TLRPC.TL_peerUser();
+        p.user_id = BOT_ID;
+        return p;
+    }
+
+    private static TLRPC.TL_peerUser peerUser(long userId) {
+        final TLRPC.TL_peerUser p = new TLRPC.TL_peerUser();
+        p.user_id = userId;
+        return p;
+    }
+
+    public static MessageObject buildMessage(int account, KamiGramAnimeStore.Msg s) {
+        return buildMessage(account, s, true);
+    }
+
+    public static MessageObject buildMessage(int account, KamiGramAnimeStore.Msg s,
+                                             boolean generateLayout) {
+        final TLRPC.Message m = buildTlMessage(account, s);
+        if (m == null) {
+            return null;
+        }
+        MessageObject mo = null;
+        try {
+            mo = new MessageObject(account, m, generateLayout, false);
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+        return mo;
+    }
+
+    /** Чистый TL_message (нужен, в частности, для клавиатуры бота). */
+    public static TLRPC.TL_message buildTlMessage(int account, KamiGramAnimeStore.Msg s) {
+        if (s == null) {
+            return null;
+        }
+        final TLRPC.TL_message m = new TLRPC.TL_message();
+        m.id = s.id;
+        m.date = s.date;
+        m.message = s.text == null ? "" : s.text;
+        m.media = new TLRPC.TL_messageMediaEmpty();
+        m.entities = new ArrayList<>();
+        if (s.quotes != null) {
+            for (KamiGramAnimeStore.Quote q : s.quotes) {
+                if (q == null || q.length <= 0 || q.offset < 0
+                    || q.offset + q.length > m.message.length()) {
+                    continue;
+                }
+                final TLRPC.TL_messageEntityBlockquote e = new TLRPC.TL_messageEntityBlockquote();
+                e.offset = q.offset;
+                e.length = q.length;
+                m.entities.add(e);
+            }
+        }
+        // r141: видео серии — обычный messageMediaDocument, превью уже лежит
+        // в родном хранилище. Поток плеер возьмёт из реестра по document.id.
+        // Превью нет — видео всё равно прикрепляется и играет по тапу.
+        if (s.videoDoc != 0) {
+            // ссылку держим в реестре: тап по старому видео тоже играет
+            KamiGramAnimePlayer.register(s.videoDoc, s.videoUrl);
+            final TLRPC.TL_messageMediaDocument media =
+                new TLRPC.TL_messageMediaDocument();
+            List<TLRPC.PhotoSize> thumbs = null;
+            if (s.photo != null && !s.photo.isEmpty()
+                && KamiGramAnimePhoto.exists(account, s.photo)) {
+                thumbs = KamiGramAnimePhoto.buildPhoto(s.photo).sizes;
+            }
+            media.document = KamiGramAnimePlayer.buildChatDocument(s.videoDoc, thumbs,
+                s.videoW, s.videoH, s.videoDur, s.videoName);
+            media.alt_documents = new ArrayList<>();
+            m.media = media;
+            if (m.message.length() > 1000) {
+                m.message = cut(m.message, 1000);
+            }
+            m.entities = new ArrayList<>();
+        }
+        // r140: фото — обычный messageMediaPhoto, файл уже лежит в родном
+        // хранилище (его туда положил prepare). Нет файла — тихо остаёмся
+        // текстом: сообщение никуда не падает.
+        if (s.photo != null && !s.photo.isEmpty()
+            && KamiGramAnimePhoto.exists(account, s.photo)) {
+            final TLRPC.TL_messageMediaPhoto media = new TLRPC.TL_messageMediaPhoto();
+            media.flags |= 1;
+            media.photo = KamiGramAnimePhoto.buildPhoto(s.photo);
+            m.media = media;
+            if (m.message.length() > 1000) {
+                m.message = cut(m.message, 1000);
+            }
+            m.entities = new ArrayList<>();
+        }
+        if (s.out) {
+            final long me;
+            try {
+                me = UserConfig.getInstance(account).getClientUserId();
+            } catch (Throwable ignore) {
+                return null;
+            }
+            m.from_id = peerUser(me);
+            m.peer_id = peerBot();
+            m.out = true;
+            m.flags |= 2;
+            m.unread = false;
+            m.random_id = ((long) (int) (Math.random() * Integer.MAX_VALUE) << 32)
+                | (System.currentTimeMillis() & 0xffffffffL) | ((long) m.id << 48);
+        } else {
+            m.from_id = peerBot();
+            m.peer_id = peerBot();
+            m.out = false;
+            m.unread = false;
+        }
+        m.dialog_id = BOT_ID;
+        if (s.inline != null && !s.inline.isEmpty()) {
+            final TLRPC.TL_replyInlineMarkup markup = new TLRPC.TL_replyInlineMarkup();
+            markup.rows = new ArrayList<>();
+            for (List<KamiGramAnimeStore.Btn> row : s.inline) {
+                if (row == null || row.isEmpty()) {
+                    continue;
+                }
+                final TL_keyboard.TL_keyboardInlineButtonRow kr =
+                    new TL_keyboard.TL_keyboardInlineButtonRow();
+                kr.buttons = new ArrayList<>();
+                for (KamiGramAnimeStore.Btn b : row) {
+                    if (b == null) {
+                        continue;
+                    }
+                    final TL_keyboard.TL_keyboardInlineButton btn =
+                        new TL_keyboard.TL_keyboardInlineButton();
+                    btn.text = b.t;
+                    if (b.u != null) {
+                        final TL_keyboard.TL_inlineButtonTypeUrl url =
+                            new TL_keyboard.TL_inlineButtonTypeUrl();
+                        url.url = b.u;
+                        btn.type = url;
+                    } else {
+                        final TL_keyboard.TL_inlineButtonTypeCallback cb =
+                            new TL_keyboard.TL_inlineButtonTypeCallback();
+                        try {
+                            cb.data = (b.d == null ? "" : b.d).getBytes("UTF-8");
+                        } catch (Throwable ignore) {
+                            cb.data = new byte[0];
+                        }
+                        btn.type = cb;
+                    }
+                    kr.buttons.add(btn);
+                }
+                if (!kr.buttons.isEmpty()) {
+                    markup.rows.add(kr);
+                }
+            }
+            if (!markup.rows.isEmpty()) {
+                m.reply_markup = markup;
+            }
+        } else if (s.reply != null && !s.reply.isEmpty()) {
+            final TLRPC.TL_replyKeyboardMarkup markup = new TLRPC.TL_replyKeyboardMarkup();
+            markup.resize = true;
+            markup.is_persistent = true;
+            markup.single_use = false;
+            markup.selective = false;
+            if (s.replyPlaceholder != null && !s.replyPlaceholder.isEmpty()) {
+                markup.placeholder = s.replyPlaceholder;
+            }
+            markup.rows = new ArrayList<>();
+            for (List<String> row : s.reply) {
+                if (row == null || row.isEmpty()) {
+                    continue;
+                }
+                final TL_keyboard.KeyboardButtonRow kr = new TL_keyboard.KeyboardButtonRow();
+                kr.buttons = new ArrayList<>();
+                for (String label : row) {
+                    final TL_keyboard.TL_keyboardButton btn = new TL_keyboard.TL_keyboardButton();
+                    btn.text = label == null ? "" : label;
+                    btn.type = new TL_keyboard.TL_buttonTypeDefault();
+                    kr.buttons.add(btn);
+                }
+                markup.rows.add(kr);
+            }
+            m.reply_markup = markup;
+        }
+        return m;
+    }
+
+    // ------------------------------------------------------------ сообщения: отправка
+
+    private static List<List<String>> mainReplyKeyboard() {
+        final ArrayList<List<String>> rows = new ArrayList<>();
+        final ArrayList<String> row = new ArrayList<>();
+        row.add("👤 Профиль");
+        row.add("📚 Каталог");
+        row.add("🏠 Главная");
+        rows.add(row);
+        return rows;
+    }
+
+    private static KamiGramAnimeStore.Msg newBotMsg(int account, String text) {
+        final KamiGramAnimeStore.Msg m = new KamiGramAnimeStore.Msg();
+        m.id = KamiGramAnimeStore.nextId(account);
+        m.out = false;
+        m.date = now();
+        m.text = text;
+        // Нижняя клавиатура не хранится в сообщениях: её отдаёт хук
+        // loadBotKeyboard (postBotKeyboard) — так она видна всегда.
+        return m;
+    }
+
+    private static MessageObject persistBot(int account, KamiGramAnimeStore.Msg m) {
+        KamiGramAnimeStore.appendMsg(account, m);
+        return buildMessage(account, m);
+    }
+
+    /** Живой пуш в открытый чат + превью диалога. Безопасно с любого потока. */
+    private static void push(int account, MessageObject mo) {
+        if (mo == null) {
+            return;
+        }
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                ensureKnown(account);
+                final MessagesController mc = MessagesController.getInstance(account);
+                if (mc == null) {
+                    return;
+                }
+                // диалог обязан существовать до обновления интерфейса
+                if (mc.dialogs_dict.get(BOT_ID) == null) {
+                    mc.dialogs_dict.put(BOT_ID, fakeDialog(account));
+                }
+                final ArrayList<MessageObject> list = new ArrayList<>(1);
+                list.add(mo);
+                mc.updateInterfaceWithMessages(BOT_ID, list, 0);
+            } catch (Throwable t) {
+                KamiGramLog.e(t);
+            }
+        });
+    }
+
+    private static void say(int account, KamiGramAnimeStore.Msg m) {
+        push(account, persistBot(account, m));
+    }
+
+    /**
+     * r140: сообщение с картинкой. Сначала картинка готовится родным
+     * конвейером фото, потом сообщение уходит — одним целым, с подписью
+     * и кнопками. Не скачалось — уходит обычным текстом.
+     */
+    private static void sayRich(int account, KamiGramAnimeStore.Msg m, String photoUrl) {
+        if (m == null) {
+            return;
+        }
+        if (photoUrl == null || photoUrl.isEmpty()) {
+            say(account, m);
+            return;
+        }
+        KamiGramAnimePhoto.prepare(account, photoUrl, (sizes, err) -> {
+            if (sizes != null && !sizes.isEmpty()) {
+                m.photo = sizes;
+                m.photoUrl = photoUrl;
+            }
+            say(account, m);
+        });
+    }
+
+    /**
+     * r141: сообщение серии с прикреплённым видео. Превью готовится родным
+     * конвейером (не вышло — пробуем постер, совсем не вышло — видео всё
+     * равно прикрепляется и играет по тапу).
+     */
+    private static void sayRichVideo(int account, KamiGramAnimeStore.Msg m,
+                                     String thumbUrl, String posterUrl, int tapMsgId) {
+        if (m == null) {
+            return;
+        }
+        if (thumbUrl == null || thumbUrl.isEmpty()) {
+            sayRichVideoPoster(account, m, posterUrl, tapMsgId);
+            return;
+        }
+        KamiGramAnimePhoto.prepare(account, thumbUrl, (sizes, err) -> {
+            if (sizes != null && !sizes.isEmpty()) {
+                attachVideoThumb(m, sizes, thumbUrl);
+                replaceVideoMsg(account, tapMsgId);
+                say(account, m);
+            } else {
+                sayRichVideoPoster(account, m, posterUrl, tapMsgId);
+            }
+        });
+    }
+
+    private static void sayRichVideoPoster(int account, KamiGramAnimeStore.Msg m,
+                                           String posterUrl, int tapMsgId) {
+        if (posterUrl == null || posterUrl.isEmpty()) {
+            replaceVideoMsg(account, tapMsgId);
+            say(account, m);
+            return;
+        }
+        KamiGramAnimePhoto.prepare(account, posterUrl, (sizes, err) -> {
+            if (sizes != null && !sizes.isEmpty()) {
+                attachVideoThumb(m, sizes, posterUrl);
+            }
+            replaceVideoMsg(account, tapMsgId);
+            say(account, m);
+        });
+    }
+
+    private static void attachVideoThumb(KamiGramAnimeStore.Msg m,
+                                         ArrayList<KamiGramAnimePhoto.PSize> sizes,
+                                         String url) {
+        m.photo = sizes;
+        m.photoUrl = url;
+        int bw = 0;
+        int bh = 0;
+        for (KamiGramAnimePhoto.PSize p : sizes) {
+            if (p != null && p.w > 0 && p.h > 0 && p.w * p.h > bw * bh) {
+                bw = p.w;
+                bh = p.h;
+            }
+        }
+        if (bw > 0 && bh > 0) {
+            m.videoW = bw;
+            m.videoH = bh;
+        }
+    }
+
+    /**
+     * r141: переключение серии/качества — старое видео удаляется, новое
+     * встаёт на его место (внизу). Текстовые экраны не трогаем.
+     */
+    private static void replaceVideoMsg(int account, int tapMsgId) {
+        if (tapMsgId <= 0) {
+            return;
+        }
+        try {
+            for (KamiGramAnimeStore.Msg s : KamiGramAnimeStore.history(account)) {
+                if (s != null && s.id == tapMsgId && s.videoDoc != 0) {
+                    final ArrayList<Integer> ids = new ArrayList<>(1);
+                    ids.add(tapMsgId);
+                    deleteBotMessages(account, ids);
+                    break;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** r140: страница сетки серий, на которой живёт серия ord. */
+    private static int epPageOf(KamiGramAnimeApi.Detail d, int ord) {
+        if (d == null) {
+            return 1;
+        }
+        for (int i = 0; i < d.episodes.size(); i++) {
+            if (d.episodes.get(i).ordinal == ord) {
+                return i / EP_PER_PAGE + 1;
+            }
+        }
+        return 1;
+    }
+
+    private static void sayError(int account, String error) {
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            "😔 " + (error == null || error.isEmpty() ? "не получилось загрузить" : error)
+                + "\n\nПопробуйте ещё раз чуть позже.");
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        m.reply = null;
+        say(account, m);
+    }
+
+    // ------------------------------------------------------------ история: loadMessages
+
+    private static void ensureSeeded(int account) {
+        try {
+            if (!KamiGramAnimeStore.history(account).isEmpty()) {
+                return;
+            }
+            KamiGramAnimeStore.appendMsg(account, menuMsg(account));
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    /**
+     * Локальный ответ на MessagesController.loadMessages для диалога бота.
+     * Параметры повторяют реальный конвейер один в один.
+     */
+    public static void loadHistory(int account, int count, int maxId, int loadType,
+                                   int lastMessageId, int mode, int classGuid, int loadIndex) {
+        // сборка сообщений только в UI-потоке: внутри генерация раскладок
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                ensureSeeded(account);
+                final ArrayList<MessageObject> objects = new ArrayList<>();
+                boolean isEnd = true;
+                int lastDate = 0;
+                if (mode != ChatActivity.MODE_SCHEDULED) {
+                    final List<KamiGramAnimeStore.Msg> hist = KamiGramAnimeStore.history(account);
+                    final ArrayList<KamiGramAnimeStore.Msg> slice = new ArrayList<>();
+                    for (int i = hist.size() - 1; i >= 0; i--) {
+                        final KamiGramAnimeStore.Msg s = hist.get(i);
+                        if (maxId > 0 && s.id >= maxId) {
+                            continue;
+                        }
+                        slice.add(0, s);
+                        if (slice.size() >= count) {
+                            // есть ли ещё более старые?
+                            for (int j = i - 1; j >= 0; j--) {
+                                if (maxId <= 0 || hist.get(j).id < maxId) {
+                                    isEnd = false;
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (slice.size() < count) {
+                        isEnd = true;
+                    }
+                    for (KamiGramAnimeStore.Msg s : slice) {
+                        final MessageObject mo = buildMessage(account, s);
+                        if (mo != null) {
+                            objects.add(mo);
+                            if (s.date > lastDate) {
+                                lastDate = s.date;
+                            }
+                        }
+                    }
+                }
+                NotificationCenter.getInstance(account).postNotificationName(
+                    NotificationCenter.messagesDidLoad, BOT_ID, count, objects,
+                    true, 0, lastMessageId, 0, lastDate, loadType, isEnd,
+                    classGuid, loadIndex, maxId, 0, mode);
+            } catch (Throwable t) {
+                KamiGramLog.e(t);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ входящие от пользователя
+
+    /** Перехват SendMessagesHelper.sendMessage для пира бота. */
+    public static void onUserMessage(int account, SendMessagesHelper.SendMessageParams p) {
+        try {
+            if (p == null) {
+                return;
+            }
+            String text = p.message != null ? p.message : p.caption;
+            if (text == null) {
+                text = "";
+            }
+            text = text.trim();
+            final boolean hasMedia = p.photo != null || p.document != null
+                || p.videoEditedInfo != null || p.location != null
+                || (p.path != null && !p.path.isEmpty());
+            if (text.isEmpty() && hasMedia) {
+                text = "📎 Вложение";
+            }
+            if (text.isEmpty()) {
+                // пересылка без текста и прочие пустые входящие — не теряем молча
+                text = "📎 Пересланное сообщение";
+            }
+            if (text.length() > 1000) {
+                text = text.substring(0, 1000);
+            }
+            // эхо пользователя — сразу
+            final KamiGramAnimeStore.Msg echo = new KamiGramAnimeStore.Msg();
+            echo.id = KamiGramAnimeStore.nextId(account);
+            echo.out = true;
+            echo.date = now();
+            echo.text = text;
+            push(account, persistBot(account, echo));
+            routeUserText(account, text, hasMedia);
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    private static void routeUserText(int account, String text, boolean hasMedia) {
+        final String await = KamiGramAnimeStore.await(account);
+        String cmd = text;
+        final int at = cmd.indexOf('@');
+        if (cmd.startsWith("/") && at > 0) {
+            cmd = cmd.substring(0, at);
+        }
+        if ("/start".equalsIgnoreCase(cmd) || "/menu".equalsIgnoreCase(cmd)
+            || "🏠 Главная".equals(text) || "Главная".equals(text)) {
+            KamiGramAnimeStore.setAwait(account, "");
+            say(account, menuMsg(account));
+            return;
+        }
+        if ("/catalog".equalsIgnoreCase(cmd) || "📚 Каталог".equals(text) || "Каталог".equals(text)) {
+            KamiGramAnimeStore.setAwait(account, "");
+            say(account, catalogMsg(account));
+            return;
+        }
+        if ("👤 Профиль".equals(text) || "Профиль".equals(text) || "/profile".equalsIgnoreCase(cmd)) {
+            KamiGramAnimeStore.setAwait(account, "");
+            say(account, profileMsg(account));
+            return;
+        }
+        if ("/search".equalsIgnoreCase(cmd)) {
+            askSearch(account);
+            return;
+        }
+        if ("/random".equalsIgnoreCase(cmd)) {
+            KamiGramAnimeStore.setAwait(account, "");
+            sendRandom(account);
+            return;
+        }
+        if ("/calendar".equalsIgnoreCase(cmd) || "📅 Календарь".equals(text)
+            || "Календарь".equals(text)) {
+            KamiGramAnimeStore.setAwait(account, "");
+            sendShikiCalendar(account);
+            return;
+        }
+        if (await.startsWith("goto:")) {
+            final String digits = text.replaceAll("[^0-9]", "");
+            if (!digits.isEmpty()) {
+                try {
+                    final int releaseId = Integer.parseInt(await.substring(5));
+                    final int ord = Integer.parseInt(digits);
+                    KamiGramAnimeStore.setAwait(account, "");
+                    sendEpisode(account, releaseId, ord, 0, 0);
+                    return;
+                } catch (Throwable ignore) {
+                }
+            }
+            final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                "🔢 Напишите номер серии цифрами — например, 12.");
+            m.reply = null;
+            say(account, m);
+            return;
+        }
+        if ("search".equals(await) || !text.startsWith("/")) {
+            if (text.startsWith("📎")) {
+                final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                    "🤖 Я понимаю только текст: напишите название аниме или откройте меню.");
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m"),
+                    KamiGramAnimeStore.Btn.cb("🔍 Поиск", "sea")));
+                m.inline = kb;
+                m.reply = null;
+                say(account, m);
+                return;
+            }
+            KamiGramAnimeStore.setAwait(account, "");
+            sendSearch(account, text, 1);
+            return;
+        }
+        KamiGramAnimeStore.setAwait(account, "");
+        say(account, menuMsg(account));
+    }
+
+    private static void askSearch(int account) {
+        KamiGramAnimeStore.setAwait(account, "search");
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            "🔍 Напишите название аниме — найду среди всех тайтлов с озвучкой AniLibria.");
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        m.reply = null;
+        say(account, m);
+    }
+
+    // ------------------------------------------------------------ колбэки кнопок
+
+    /** Перехват SendMessagesHelper.sendCallback для сообщений бота. */
+    public static void onCallback(int account, ChatActivity parent, MessageObject message,
+                                  TL_keyboard.KeyboardButtonProto button) {
+        try {
+            if (button == null) {
+                return;
+            }
+            String data = "";
+            try {
+                final TL_keyboard.TL_inlineButtonTypeCallback t = TLKeyboardHelper.getType(
+                    button, TL_keyboard.TL_inlineButtonTypeCallback.class);
+                if (t != null && t.data != null) {
+                    data = new String(t.data, "UTF-8");
+                } else if (button.getData() != null) {
+                    data = new String(button.getData(), "UTF-8");
+                }
+            } catch (Throwable ignore) {
+            }
+            final int tapMsgId;
+            try {
+                tapMsgId = message == null ? 0 : message.getId();
+            } catch (Throwable ignore2) {
+                tapMsgId = 0;
+            }
+            routeCallback(account, parent, data == null ? "" : data, tapMsgId);
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    private static Context callbackContext(ChatActivity parent) {
+        try {
+            if (parent != null && parent.getParentActivity() != null) {
+                return parent.getParentActivity();
+            }
+        } catch (Throwable ignore) {
+        }
+        return ApplicationLoader.applicationContext;
+    }
+
+    private static void toast(ChatActivity parent, String text) {
+        try {
+            KamiGramUi.notify(callbackContext(parent), text);
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    private static int intArg(String data, int index) {
+        try {
+            final String[] parts = data.split(":");
+            return Integer.parseInt(parts[index]);
+        } catch (Throwable ignore) {
+            return 0;
+        }
+    }
+
+    private static void routeCallback(int account, ChatActivity parent, String data,
+                                      int tapMsgId) {
+        if (data.isEmpty()) {
+            return;
+        }
+        final char c0 = data.charAt(0);
+        // --- односимвольные и короткие команды
+        if ("m".equals(data)) {
+            say(account, menuMsg(account));
+            return;
+        }
+        if ("cat".equals(data)) {
+            say(account, catalogMsg(account));
+            return;
+        }
+        if ("prof".equals(data)) {
+            say(account, profileMsg(account));
+            return;
+        }
+        if ("sea".equals(data)) {
+            askSearch(account);
+            return;
+        }
+        if ("rnd".equals(data)) {
+            sendRandom(account);
+            return;
+        }
+        if ("rec".equals(data)) {
+            sendListKind(account, "rec", 1);
+            return;
+        }
+        if ("sch".equals(data)) {
+            sendSchedule(account);
+            return;
+        }
+        if ("shcal".equals(data)) {
+            sendShikiCalendar(account);
+            return;
+        }
+        if ("hot".equals(data)) {
+            sendHot(account);
+            return;
+        }
+        if ("top".equals(data)) {
+            sendTopOngoing(account);
+            return;
+        }
+        if ("cont".equals(data)) {
+            say(account, continueMsg(account));
+            return;
+        }
+        if ("don".equals(data)) {
+            say(account, donateMsg(account));
+            return;
+        }
+        if ("gen".equals(data)) {
+            sendGenres(account);
+            return;
+        }
+        if ("lw".equals(data)) {
+            say(account, userListMsg(account, "watching"));
+            return;
+        }
+        if ("lp".equals(data)) {
+            say(account, userListMsg(account, "planned"));
+            return;
+        }
+        if ("ld".equals(data)) {
+            say(account, userListMsg(account, "postponed"));
+            return;
+        }
+        if (data.startsWith("new")) {
+            sendListKind(account, "new", data.length() > 4 ? intArg(data, 1) : 1);
+            return;
+        }
+        if (data.startsWith("pop")) {
+            sendListKind(account, "pop", data.length() > 4 ? intArg(data, 1) : 1);
+            return;
+        }
+        if (data.startsWith("ong")) {
+            sendListKind(account, "ong", data.length() > 4 ? intArg(data, 1) : 1);
+            return;
+        }
+        if (data.startsWith("mov")) {
+            sendListKind(account, "mov", data.length() > 4 ? intArg(data, 1) : 1);
+            return;
+        }
+        if (data.startsWith("seap:")) {
+            final String q = lastQuery.get(account);
+            if (q == null || q.isEmpty()) {
+                askSearch(account);
+            } else {
+                sendSearch(account, q, Math.max(1, intArg(data, 1)));
+            }
+            return;
+        }
+        // --- жанр g<ID>[:P]
+        if (c0 == 'g' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            final String[] parts = data.split(":");
+            try {
+                sendGenre(account, Integer.parseInt(parts[0].substring(1)),
+                    parts.length > 1 ? Math.max(1, Integer.parseInt(parts[1])) : 1);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- страница аниме a<ID>[:EP]
+        if (c0 == 'a' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            final String[] parts = data.split(":");
+            try {
+                sendAnime(account, Integer.parseInt(parts[0].substring(1)),
+                    parts.length > 1 ? Math.max(1, Integer.parseInt(parts[1])) : 1);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- r141: серия-видео e<ID>:<ord>[:<pg>] — переключает видео на месте
+        if (c0 == 'e' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            final String[] parts = data.split(":");
+            try {
+                sendEpisode(account, Integer.parseInt(parts[0].substring(1)),
+                    parts.length > 1 ? Math.max(1, Integer.parseInt(parts[1])) : 1,
+                    tapMsgId,
+                    parts.length > 2 ? Math.max(0, Integer.parseInt(parts[2])) : 0);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- HLS h<ID>:<ord>:<q>
+        if (c0 == 'h' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            final String[] parts = data.split(":");
+            try {
+                playHls(account, parent, Integer.parseInt(parts[0].substring(1)),
+                    parts.length > 1 ? Math.max(1, Integer.parseInt(parts[1])) : 1,
+                    parts.length > 2 ? parts[2] : "max");
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- r141: качество q<ID>:<ord>:<q> — запомнить и переключить видео
+        if (c0 == 'q' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            final String[] parts = data.split(":");
+            try {
+                final String q = parts.length > 2 ? parts[2] : "max";
+                KamiGramAnimeStore.setQuality(account, q);
+                toast(parent, "📺 Качество: " + ("max".equals(q) ? "максимум" : q + "p"));
+                sendEpisode(account, Integer.parseInt(parts[0].substring(1)),
+                    parts.length > 1 ? Math.max(1, Integer.parseInt(parts[1])) : 1,
+                    tapMsgId, 0);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- r140: кадры Шикимори ss<ID>[:a<AID>]
+        if (data.startsWith("ss")) {
+            final String[] parts = data.substring(2).split(":");
+            try {
+                final int shiki = Integer.parseInt(parts[0]);
+                int back = 0;
+                if (parts.length > 1 && parts[1].startsWith("a")) {
+                    back = Integer.parseInt(parts[1].substring(1));
+                }
+                sendShots(account, shiki, back);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- r140: связанное sr<ID>[:a<AID>]
+        if (data.startsWith("sr")) {
+            final String[] parts = data.substring(2).split(":");
+            try {
+                final int shiki = Integer.parseInt(parts[0]);
+                int back = 0;
+                if (parts.length > 1 && parts[1].startsWith("a")) {
+                    back = Integer.parseInt(parts[1].substring(1));
+                }
+                sendRelated(account, shiki, back);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- r140: смотреть с Шикимори sw<ID>
+        if (data.startsWith("sw")) {
+            try {
+                sendShikiWatch(account, parent, Integer.parseInt(data.substring(2)));
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- r140: страница Шикимори s<ID>
+        if (c0 == 's' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            try {
+                sendShikiTitle(account, Integer.parseInt(data.substring(1)));
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- страница релиза pg<ID>
+        if (data.startsWith("pg")) {
+            try {
+                final int id = Integer.parseInt(data.substring(2));
+                openReleasePage(account, parent, id);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- торренты t<ID>
+        if (c0 == 't' && data.length() > 1 && Character.isDigit(data.charAt(1))) {
+            try {
+                sendTorrents(account, Integer.parseInt(data.substring(1)));
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- списки w/p/d<ID>
+        if ((c0 == 'w' || c0 == 'p' || c0 == 'd') && data.length() > 1
+            && Character.isDigit(data.charAt(1))) {
+            try {
+                final String list = c0 == 'w' ? "watching" : (c0 == 'p' ? "planned" : "postponed");
+                toggleUserList(account, parent, list, Integer.parseInt(data.substring(1)));
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- убрать из списка x<ID>:<w|p|d>
+        if (c0 == 'x') {
+            final String[] parts = data.split(":");
+            try {
+                final int id = Integer.parseInt(parts[0].substring(1));
+                final String list = parts.length > 1 && "p".equals(parts[1]) ? "planned"
+                    : (parts.length > 1 && "d".equals(parts[1]) ? "postponed" : "watching");
+                KamiGramAnimeStore.removeFromList(account, list, id);
+                toast(parent, "Убрано из списка");
+                say(account, userListMsg(account, list));
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        // --- перейти к серии goto<ID>
+        if (data.startsWith("goto")) {
+            try {
+                final int id = Integer.parseInt(data.substring(4));
+                KamiGramAnimeStore.setAwait(account, "goto:" + id);
+                final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                    "🔢 Напишите номер серии цифрами — например, 12.");
+                m.reply = null;
+                say(account, m);
+            } catch (Throwable ignore) {
+            }
+            return;
+        }
+        if (data.startsWith("dub")) {
+            toast(parent, "🎙 Озвучка: AniLibria");
+        }
+    }
+
+    // ------------------------------------------------------------ экраны: текст и кнопки
+
+    private static ArrayList<KamiGramAnimeStore.Btn> row(KamiGramAnimeStore.Btn... buttons) {
+        final ArrayList<KamiGramAnimeStore.Btn> r = new ArrayList<>();
+        for (KamiGramAnimeStore.Btn b : buttons) {
+            r.add(b);
+        }
+        return r;
+    }
+
+    private static String rankOf(int watchedCount) {
+        if (watchedCount >= 100) {
+            return "Легенда";
+        }
+        if (watchedCount >= 40) {
+            return "Отаку";
+        }
+        if (watchedCount >= 15) {
+            return "Знаток";
+        }
+        if (watchedCount >= 5) {
+            return "Любитель";
+        }
+        return "Новичок";
+    }
+
+    private static KamiGramAnimeStore.Msg menuMsg(int account) {
+        KamiGramAnimeStore.setAwait(account, "");
+        final String head = "⛩ Аниме в 🤖 боте - 1900+ тайтлов\n\n";
+        final String quote = "📺 Доступные качества: 1080p, 720p, 480p — все тайтлы\n"
+            + "🎙 Озвучка AniLibria, есть субтитры";
+        final int watched = KamiGramAnimeStore.continueEntries(account).size();
+        final String tail = "\n\n🔰 Ранг: " + rankOf(watched);
+        final KamiGramAnimeStore.Msg m = newBotMsg(account, head + quote + tail);
+        m.quotes.add(new KamiGramAnimeStore.Quote(head.length(), quote.length()));
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("⚡ Рекомендации", "rec"),
+            KamiGramAnimeStore.Btn.cb("📅 Расписание", "sch")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🎲 Случайное", "rnd"),
+            KamiGramAnimeStore.Btn.cb("🆕 Новые серии", "new")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🔥 Сейчас смотрят", "hot"),
+            KamiGramAnimeStore.Btn.cb("📅 Календарь", "shcal")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🟢 Топ онгоинги", "top"),
+            KamiGramAnimeStore.Btn.cb("▶ Продолжить", "cont")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("📼 Отложено", "ld"),
+            KamiGramAnimeStore.Btn.cb("⏳ В планах", "lp"),
+            KamiGramAnimeStore.Btn.cb("⭐ Смотрю", "lw")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("📚 Каталог", "cat"),
+            KamiGramAnimeStore.Btn.cb("👤 Профиль", "prof")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("💰 Донат", "don"),
+            KamiGramAnimeStore.Btn.cb("🔍 Поиск", "sea")));
+        m.inline = kb;
+        return m;
+    }
+
+    private static KamiGramAnimeStore.Msg catalogMsg(int account) {
+        KamiGramAnimeStore.setAwait(account, "");
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            "📚 Каталог — все тайтлы с озвучкой AniLibria\n\nВыберите раздел:");
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🔥 Популярное", "pop"),
+            KamiGramAnimeStore.Btn.cb("🆕 Новые серии", "new")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("📼 Онгоинги", "ong"),
+            KamiGramAnimeStore.Btn.cb("🎬 Фильмы", "mov")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🎭 По жанрам", "gen"),
+            KamiGramAnimeStore.Btn.cb("🎲 Случайное", "rnd")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🔍 Поиск", "sea"),
+            KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        return m;
+    }
+
+    private static KamiGramAnimeStore.Msg profileMsg(int account) {
+        KamiGramAnimeStore.setAwait(account, "");
+        final int watching = KamiGramAnimeStore.listCount(account, "watching");
+        final int planned = KamiGramAnimeStore.listCount(account, "planned");
+        final int postponed = KamiGramAnimeStore.listCount(account, "postponed");
+        final List<KamiGramAnimeStore.Entry> cont = KamiGramAnimeStore.continueEntries(account);
+        final StringBuilder sb = new StringBuilder("👤 Профиль\n\n");
+        sb.append("⭐ Смотрю: ").append(watching).append("\n");
+        sb.append("⏳ В планах: ").append(planned).append("\n");
+        sb.append("📼 Отложено: ").append(postponed).append("\n");
+        sb.append("🔰 Ранг: ").append(rankOf(cont.size()));
+        final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("⭐ Смотрю", "lw"),
+            KamiGramAnimeStore.Btn.cb("⏳ В планах", "lp")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("📼 Отложено", "ld"),
+            KamiGramAnimeStore.Btn.cb("▶ Продолжить", "cont")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        return m;
+    }
+
+    private static KamiGramAnimeStore.Msg donateMsg(int account) {
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            "💰 Донат\n\nБот бесплатен. Озвучку, перевод и серверы оплачивает "
+                + "команда AniLibria — поддержите их, чтобы новые серии выходили вовремя.");
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.url("🌐 Aniliberty", KamiGramAnimeApi.BASE_1 + "/"),
+            KamiGramAnimeStore.Btn.url("🌐 Anilibria", KamiGramAnimeApi.BASE_2 + "/")));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        return m;
+    }
+
+    private static String listTitle(String list) {
+        if ("planned".equals(list)) {
+            return "⏳ В планах";
+        }
+        if ("postponed".equals(list)) {
+            return "📼 Отложено";
+        }
+        return "⭐ Смотрю";
+    }
+
+    private static KamiGramAnimeStore.Msg userListMsg(int account, String list) {
+        final List<KamiGramAnimeStore.Entry> entries = KamiGramAnimeStore.listEntries(account, list);
+        final KamiGramAnimeStore.Msg m;
+        if (entries.isEmpty()) {
+            m = newBotMsg(account, listTitle(list) + "\n\nПока пусто. Откройте любое аниме "
+                + "и нажмите кнопку списка — оно появится здесь.");
+        } else {
+            final StringBuilder sb = new StringBuilder(listTitle(list)).append("\n");
+            final int show = Math.min(entries.size(), 20);
+            for (int i = 0; i < show; i++) {
+                final KamiGramAnimeStore.Entry e = entries.get(i);
+                sb.append("\n").append(i + 1).append(". ").append(e.name);
+                if (e.episode > 0) {
+                    sb.append(" — ").append(e.episode).append(" серия");
+                }
+            }
+            if (entries.size() > show) {
+                sb.append("\n…и ещё ").append(entries.size() - show);
+            }
+            m = newBotMsg(account, sb.toString());
+        }
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        final String tag = "planned".equals(list) ? "p" : ("postponed".equals(list) ? "d" : "w");
+        final int show = Math.min(entries.size(), 10);
+        for (int i = 0; i < show; i++) {
+            final KamiGramAnimeStore.Entry e = entries.get(i);
+            kb.add(row(KamiGramAnimeStore.Btn.cb(cut(e.name, 30), "a" + e.id),
+                KamiGramAnimeStore.Btn.cb("❌", "x" + e.id + ":" + tag)));
+        }
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        return m;
+    }
+
+    private static KamiGramAnimeStore.Msg continueMsg(int account) {
+        final List<KamiGramAnimeStore.Entry> entries = KamiGramAnimeStore.continueEntries(account);
+        final KamiGramAnimeStore.Msg m;
+        if (entries.isEmpty()) {
+            m = newBotMsg(account, "▶ Продолжить смотреть\n\nВы пока ничего не смотрели. "
+                + "Выберите аниме — и оно появится здесь.");
+        } else {
+            final StringBuilder sb = new StringBuilder("▶ Продолжить смотреть\n");
+            final int show = Math.min(entries.size(), 10);
+            for (int i = 0; i < show; i++) {
+                final KamiGramAnimeStore.Entry e = entries.get(i);
+                sb.append("\n").append(i + 1).append(". ").append(e.name);
+                if (e.episode > 0) {
+                    sb.append(" — ").append(e.episode).append(" серия");
+                    if (e.total > 0) {
+                        sb.append(" из ").append(e.total);
+                    }
+                }
+            }
+            m = newBotMsg(account, sb.toString());
+        }
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        final int show = Math.min(entries.size(), 10);
+        for (int i = 0; i < show; i++) {
+            final KamiGramAnimeStore.Entry e = entries.get(i);
+            kb.add(row(KamiGramAnimeStore.Btn.cb(
+                "▶ " + cut(e.name, 26) + (e.episode > 0 ? " · " + e.episode + " с." : ""),
+                "e" + e.id + ":" + Math.max(1, e.episode))));
+        }
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        return m;
+    }
+
+    // ------------------------------------------------------------ экраны: сеть
+
+    private static String cut(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        if (s.length() <= max) {
+            return s;
+        }
+        return s.substring(0, Math.max(0, max - 1)) + "…";
+    }
+
+    private static String fmtRating(double rating) {
+        if (rating <= 0) {
+            return "—";
+        }
+        final String s = String.valueOf(Math.round(rating * 10) / 10.0);
+        return s;
+    }
+
+    private static void cacheRelease(KamiGramAnimeApi.Release r) {
+        if (r == null || r.id == 0) {
+            return;
+        }
+        try {
+            if (releaseCache.size() > 200) {
+                releaseCache.clear();
+            }
+            releaseCache.put(r.id, r);
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static void cacheDetail(KamiGramAnimeApi.Detail d) {
+        if (d == null || d.release == null) {
+            return;
+        }
+        try {
+            if (detailCache.size() > 60) {
+                detailCache.clear();
+            }
+            detailCache.put(d.release.id, d);
+            cacheRelease(d.release);
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** Списки каталога: rec/pop/ong/mov/new. */
+    private static void sendListKind(int account, String kind, int page) {
+        if (page < 1) {
+            page = 1;
+        }
+        final Map<String, String> f;
+        final String title;
+        if ("rec".equals(kind)) {
+            f = KamiGramAnimeApi.f("sorting", "RATING_DESC");
+            title = "⚡ Рекомендации";
+        } else if ("pop".equals(kind)) {
+            f = KamiGramAnimeApi.f("sorting", "RATING_DESC");
+            title = "🔥 Популярное";
+        } else if ("ong".equals(kind)) {
+            f = KamiGramAnimeApi.f("publish_statuses", "IS_ONGOING");
+            title = "📼 Онгоинги";
+        } else if ("mov".equals(kind)) {
+            f = KamiGramAnimeApi.f("types", "MOVIE");
+            title = "🎬 Фильмы";
+        } else {
+            f = KamiGramAnimeApi.f();
+            title = "🆕 Новые серии";
+        }
+        final String tag = kind;
+        final int pg = page;
+        KamiGramAnimeApi.catalogAsync(f, pg, PAGE_SIZE, (res, err) -> {
+            if (err != null || res == null) {
+                sayError(account, err);
+                return;
+            }
+            final StringBuilder sb = new StringBuilder(title);
+            sb.append(" — ").append(res.total).append("\n");
+            int n = (pg - 1) * PAGE_SIZE;
+            for (KamiGramAnimeApi.Release r : res.items) {
+                cacheRelease(r);
+                n++;
+                sb.append("\n").append(n).append(". ").append(r.title);
+                if (r.year > 0) {
+                    sb.append(" (").append(r.year).append(")");
+                }
+                sb.append(" ⭐").append(fmtRating(r.rating));
+                if (r.episodesTotal > 0) {
+                    sb.append(" · ").append(r.episodesTotal).append(" эп.");
+                }
+            }
+            final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+            final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+            for (KamiGramAnimeApi.Release r : res.items) {
+                kb.add(row(KamiGramAnimeStore.Btn.cb(cut(r.title, 34), "a" + r.id)));
+            }
+            kb.add(pagerRow(tag + ":" + pg + "/" + res.totalPages, pg, res.totalPages,
+                tag + ":", "m"));
+            m.inline = kb;
+            say(account, m);
+        });
+    }
+
+    private static ArrayList<KamiGramAnimeStore.Btn> pagerRow(String label, int page,
+                                                              int totalPages, String prefix,
+                                                              String home) {
+        final ArrayList<KamiGramAnimeStore.Btn> r = new ArrayList<>();
+        if (page > 1) {
+            r.add(KamiGramAnimeStore.Btn.cb("◀", prefix + (page - 1)));
+        }
+        r.add(KamiGramAnimeStore.Btn.cb(page + "/" + Math.max(1, totalPages), prefix + page));
+        if (page < totalPages) {
+            r.add(KamiGramAnimeStore.Btn.cb("▶", prefix + (page + 1)));
+        }
+        if (!"m".equals(home)) {
+            r.add(KamiGramAnimeStore.Btn.cb("🏠", home));
+        }
+        if (r.size() == 1) {
+            r.clear();
+            r.add(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m"));
+        }
+        return r;
+    }
+
+    private static void sendSearch(int account, String query, int page) {
+        final String q = query == null ? "" : query.trim();
+        if (q.isEmpty()) {
+            askSearch(account);
+            return;
+        }
+        lastQuery.put(account, q);
+        KamiGramAnimeApi.catalogAsync(KamiGramAnimeApi.f("search", q), page, PAGE_SIZE,
+            (res, err) -> {
+                if (err != null || res == null) {
+                    sayError(account, err);
+                    return;
+                }
+                if (res.items.isEmpty()) {
+                    final KamiGramAnimeStore.Msg empty = newBotMsg(account,
+                        "🔍 «" + cut(q, 60) + "» — ничего не найдено.\n\n"
+                            + "Попробуйте другое название: русское или английское.");
+                    final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                    kb.add(row(KamiGramAnimeStore.Btn.cb("🔍 Искать снова", "sea"),
+                        KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+                    empty.inline = kb;
+                    say(account, empty);
+                    return;
+                }
+                final StringBuilder sb = new StringBuilder("🔍 «").append(cut(q, 60))
+                    .append("» — ").append(res.total).append("\n");
+                int n = (page - 1) * PAGE_SIZE;
+                for (KamiGramAnimeApi.Release r : res.items) {
+                    cacheRelease(r);
+                    n++;
+                    sb.append("\n").append(n).append(". ").append(r.title);
+                    if (r.year > 0) {
+                        sb.append(" (").append(r.year).append(")");
+                    }
+                    sb.append(" ⭐").append(fmtRating(r.rating));
+                }
+                final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                for (KamiGramAnimeApi.Release r : res.items) {
+                    kb.add(row(KamiGramAnimeStore.Btn.cb(cut(r.title, 34), "a" + r.id)));
+                }
+                kb.add(pagerRow("", page, res.totalPages, "seap:", "m"));
+                m.inline = kb;
+                say(account, m);
+            });
+    }
+
+    private static void sendRandom(int account) {
+        KamiGramAnimeApi.randomAsync((res, err) -> {
+            if (err != null || res == null) {
+                sayError(account, err);
+                return;
+            }
+            sendAnime(account, res.id, 1);
+        });
+    }
+
+    private static void sendGenres(int account) {
+        KamiGramAnimeApi.genresAsync((res, err) -> {
+            if (err != null || res == null || res.isEmpty()) {
+                sayError(account, err);
+                return;
+            }
+            final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                "🎭 Выберите жанр — покажу тайтлы:");
+            final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+            ArrayList<KamiGramAnimeStore.Btn> row = null;
+            for (KamiGramAnimeApi.Genre g : res) {
+                if (row == null) {
+                    row = new ArrayList<>();
+                }
+                row.add(KamiGramAnimeStore.Btn.cb(cut(g.name, 16) + " · " + g.total, "g" + g.id));
+                if (row.size() == 2) {
+                    kb.add(row);
+                    row = null;
+                }
+            }
+            if (row != null) {
+                kb.add(row);
+            }
+            kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+            m.inline = kb;
+            say(account, m);
+        });
+    }
+
+    private static void sendGenre(int account, int genreId, int page) {
+        KamiGramAnimeApi.catalogAsync(KamiGramAnimeApi.f("genres", String.valueOf(genreId)),
+            page, PAGE_SIZE, (res, err) -> {
+                if (err != null || res == null) {
+                    sayError(account, err);
+                    return;
+                }
+                final StringBuilder sb = new StringBuilder("🎭 Жанр — ")
+                    .append(res.total).append("\n");
+                int n = (page - 1) * PAGE_SIZE;
+                for (KamiGramAnimeApi.Release r : res.items) {
+                    cacheRelease(r);
+                    n++;
+                    sb.append("\n").append(n).append(". ").append(r.title);
+                    if (r.year > 0) {
+                        sb.append(" (").append(r.year).append(")");
+                    }
+                    sb.append(" ⭐").append(fmtRating(r.rating));
+                }
+                final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                for (KamiGramAnimeApi.Release r : res.items) {
+                    kb.add(row(KamiGramAnimeStore.Btn.cb(cut(r.title, 34), "a" + r.id)));
+                }
+                kb.add(pagerRow("", page, res.totalPages, "g" + genreId + ":", "m"));
+                m.inline = kb;
+                say(account, m);
+            });
+    }
+
+    private static double releaseRating(KamiGramAnimeApi.Release r) {
+        return r == null ? 0 : r.rating;
+    }
+
+    /** 🔥 Сейчас смотрят: онгоинги по счётчику watching. */
+    private static void sendHot(int account) {
+        KamiGramAnimeApi.catalogAsync(KamiGramAnimeApi.f("publish_statuses", "IS_ONGOING"),
+            1, 50, (res, err) -> {
+                if (err != null || res == null || res.items.isEmpty()) {
+                    sayError(account, err);
+                    return;
+                }
+                final ArrayList<KamiGramAnimeApi.Release> items =
+                    new ArrayList<>(res.items);
+                for (int i = 0; i < items.size(); i++) {
+                    for (int j = i + 1; j < items.size(); j++) {
+                        if (items.get(j).watching > items.get(i).watching) {
+                            final KamiGramAnimeApi.Release tmp = items.get(i);
+                            items.set(i, items.get(j));
+                            items.set(j, tmp);
+                        }
+                    }
+                }
+                final StringBuilder sb = new StringBuilder("🔥 Сейчас смотрят\n");
+                final int show = Math.min(items.size(), 10);
+                for (int i = 0; i < show; i++) {
+                    final KamiGramAnimeApi.Release r = items.get(i);
+                    cacheRelease(r);
+                    sb.append("\n").append(i + 1).append(". ").append(r.title)
+                        .append(" — 👀 ").append(r.watching);
+                }
+                final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                for (int i = 0; i < show; i++) {
+                    final KamiGramAnimeApi.Release r = items.get(i);
+                    kb.add(row(KamiGramAnimeStore.Btn.cb(cut(r.title, 34), "a" + r.id)));
+                }
+                kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+                m.inline = kb;
+                say(account, m);
+            });
+    }
+
+    /** 🟢 Топ онгоинги: онгоинги по рейтингу. */
+    private static void sendTopOngoing(int account) {
+        KamiGramAnimeApi.catalogAsync(KamiGramAnimeApi.f("publish_statuses", "IS_ONGOING"),
+            1, 50, (res, err) -> {
+                if (err != null || res == null || res.items.isEmpty()) {
+                    sayError(account, err);
+                    return;
+                }
+                final ArrayList<KamiGramAnimeApi.Release> items =
+                    new ArrayList<>(res.items);
+                for (int i = 0; i < items.size(); i++) {
+                    for (int j = i + 1; j < items.size(); j++) {
+                        if (releaseRating(items.get(j)) > releaseRating(items.get(i))) {
+                            final KamiGramAnimeApi.Release tmp = items.get(i);
+                            items.set(i, items.get(j));
+                            items.set(j, tmp);
+                        }
+                    }
+                }
+                final StringBuilder sb = new StringBuilder("🟢 Топ онгоинги\n");
+                final int show = Math.min(items.size(), 10);
+                for (int i = 0; i < show; i++) {
+                    final KamiGramAnimeApi.Release r = items.get(i);
+                    cacheRelease(r);
+                    sb.append("\n").append(i + 1).append(". ").append(r.title)
+                        .append(" ⭐").append(fmtRating(r.rating));
+                }
+                final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                for (int i = 0; i < show; i++) {
+                    final KamiGramAnimeApi.Release r = items.get(i);
+                    kb.add(row(KamiGramAnimeStore.Btn.cb(cut(r.title, 34), "a" + r.id)));
+                }
+                kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+                m.inline = kb;
+                say(account, m);
+            });
+    }
+
+    /** 📅 Расписание: онгоинги, сгруппированные по дню выхода. */
+    private static void sendSchedule(int account) {
+        KamiGramAnimeApi.catalogAsync(KamiGramAnimeApi.f("publish_statuses", "IS_ONGOING"),
+            1, 50, (res, err) -> {
+                if (err != null || res == null || res.items.isEmpty()) {
+                    sayError(account, err);
+                    return;
+                }
+                final String[] days = {"Понедельник", "Вторник", "Среда", "Четверг",
+                    "Пятница", "Суббота", "Воскресенье"};
+                final StringBuilder sb = new StringBuilder("📅 Расписание выхода серий\n");
+                final ArrayList<KamiGramAnimeApi.Release> btns = new ArrayList<>();
+                for (String day : days) {
+                    final ArrayList<KamiGramAnimeApi.Release> group = new ArrayList<>();
+                    for (KamiGramAnimeApi.Release r : res.items) {
+                        if (day.equalsIgnoreCase(r.publishDay)) {
+                            group.add(r);
+                        }
+                    }
+                    if (group.isEmpty()) {
+                        continue;
+                    }
+                    sb.append("\n").append(day).append(":\n");
+                    for (KamiGramAnimeApi.Release r : group) {
+                        cacheRelease(r);
+                        sb.append("• ").append(r.title).append("\n");
+                        if (btns.size() < 20) {
+                            btns.add(r);
+                        }
+                    }
+                }
+                final ArrayList<KamiGramAnimeApi.Release> rest = new ArrayList<>();
+                for (KamiGramAnimeApi.Release r : res.items) {
+                    boolean known = false;
+                    for (String day : days) {
+                        if (day.equalsIgnoreCase(r.publishDay)) {
+                            known = true;
+                            break;
+                        }
+                    }
+                    if (!known) {
+                        rest.add(r);
+                    }
+                }
+                if (!rest.isEmpty()) {
+                    sb.append("\nДругие дни:\n");
+                    for (KamiGramAnimeApi.Release r : rest) {
+                        cacheRelease(r);
+                        sb.append("• ").append(r.title).append("\n");
+                        if (btns.size() < 20) {
+                            btns.add(r);
+                        }
+                    }
+                }
+                final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString().trim());
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                for (KamiGramAnimeApi.Release r : btns) {
+                    kb.add(row(KamiGramAnimeStore.Btn.cb(cut(r.title, 34), "a" + r.id)));
+                }
+                kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+                m.inline = kb;
+                say(account, m);
+            });
+    }
+
+    // ------------------------------------------------------------ шикимори: r140
+
+    /** 📅 Календарь выхода серий с Шикимори. */
+    private static void sendShikiCalendar(int account) {
+        KamiGramShikimori.calendarAsync(20, (res, err) -> {
+            if (err != null || res == null || res.isEmpty()) {
+                sayError(account, err);
+                return;
+            }
+            final StringBuilder sb = new StringBuilder("📅 Календарь выхода серий\n");
+            final int show = Math.min(res.size(), 12);
+            for (int i = 0; i < show; i++) {
+                final KamiGramShikimori.CalEntry e = res.get(i);
+                sb.append("\n").append(i + 1).append(". ").append(e.anime.title());
+                if (e.nextEpisode > 0) {
+                    sb.append(" — ").append(e.nextEpisode).append(" серия");
+                }
+                final String when = KamiGramShikimori.prettyDate(e.nextEpisodeAt);
+                if (!when.isEmpty()) {
+                    sb.append(" · ").append(when);
+                }
+            }
+            final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+            final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+            for (int i = 0; i < show; i++) {
+                final KamiGramShikimori.CalEntry e = res.get(i);
+                kb.add(row(KamiGramAnimeStore.Btn.cb(cut(e.anime.title(), 34),
+                    "s" + e.anime.id)));
+            }
+            kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+            m.inline = kb;
+            say(account, m);
+        });
+    }
+
+    /** Страница тайтла с Шикимори: постер + инфо + кнопки. */
+    private static void sendShikiTitle(int account, int shikiId) {
+        KamiGramShikimori.detailsAsync(shikiId, (d, err) -> {
+            if (err != null || d == null || d.card == null || d.card.id == 0) {
+                sayError(account, err);
+                return;
+            }
+            sayRich(account, shikiTitleMsg(account, d), d.card.image);
+        });
+    }
+
+    private static KamiGramAnimeStore.Msg shikiTitleMsg(int account,
+                                                       KamiGramShikimori.Details d) {
+        final KamiGramShikimori.Card c = d.card;
+        final StringBuilder head = new StringBuilder(c.title());
+        if (!c.name.isEmpty() && !c.name.equals(c.russian)) {
+            head.append("\n").append(cut(c.name, 80));
+        }
+        head.append("\n\n");
+        final StringBuilder quote = new StringBuilder();
+        if (c.score > 0) {
+            quote.append("⭐ ").append(fmtRating(c.score));
+        }
+        final int year = c.year();
+        if (year > 0) {
+            if (quote.length() > 0) {
+                quote.append(" · ");
+            }
+            quote.append(year);
+        }
+        final String kind = KamiGramShikimori.kindLabel(c.kind);
+        if (!kind.isEmpty()) {
+            if (quote.length() > 0) {
+                quote.append(" · ");
+            }
+            quote.append(kind);
+        }
+        final String status = KamiGramShikimori.statusLabel(c.status);
+        if (!status.isEmpty()) {
+            quote.append("\n").append("ongoing".equals(c.status) ? "📼 " : "✅ ")
+                .append(status);
+            if ("ongoing".equals(c.status) && c.episodesAired > 0) {
+                quote.append(" · вышла ").append(c.episodesAired).append(" серия");
+            }
+        }
+        if (c.episodes > 0) {
+            quote.append("\n📺 Серий: ").append(c.episodes);
+        } else if (c.episodesAired > 0) {
+            quote.append("\n📺 Вышло серий: ").append(c.episodesAired);
+        }
+        if (d.genres != null && d.genres.length > 0) {
+            quote.append("\n🎭 ").append(cut(joinNames(d.genres, 6), 120));
+        }
+        if (d.studios != null && d.studios.length > 0) {
+            quote.append("\n🎬 ").append(cut(joinNames(d.studios, 3), 80));
+        }
+        if (d.duration > 0) {
+            quote.append("\n⏱ ~").append(d.duration).append(" мин/серия");
+        }
+        final StringBuilder tail = new StringBuilder();
+        if (!d.description.isEmpty()) {
+            tail.append("\n\n").append(cut(d.description, 450));
+        }
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            head.toString() + quote.toString() + tail.toString());
+        m.quotes.add(new KamiGramAnimeStore.Quote(head.length(), quote.length()));
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("▶ Смотреть", "sw" + c.id)));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("📷 Кадры", "ss" + c.id),
+            KamiGramAnimeStore.Btn.cb("🔗 Связанное", "sr" + c.id)));
+        if (!c.url.isEmpty()) {
+            kb.add(row(KamiGramAnimeStore.Btn.url("🌐 Шикимори", c.url),
+                KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        } else {
+            kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        }
+        m.inline = kb;
+        return m;
+    }
+
+    private static String joinNames(String[] names, int max) {
+        if (names == null || names.length == 0) {
+            return "";
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < names.length && i < max; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(names[i]);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * ▶ Смотреть со страницы Шикимори: ищем тот же тайтл в AniLibria
+     * (как веб-версия: сначала русское название, потом английское).
+     */
+    private static void sendShikiWatch(int account, ChatActivity parent, int shikiId) {
+        toast(parent, "⏳ Ищу озвучку…");
+        KamiGramShikimori.detailsAsync(shikiId, (d, err) -> {
+            if (err != null || d == null || d.card == null) {
+                toast(parent, err != null ? err : "не получилось загрузить");
+                return;
+            }
+            new Thread(() -> {
+                final int aid = resolveAnilibria(d);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (aid > 0) {
+                        sendAnime(account, aid, 1);
+                        return;
+                    }
+                    final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                        "😔 Видео для «" + cut(d.card.title(), 60)
+                            + "» пока нет в AniLibria.\n\nОписание и кадры — выше, "
+                            + "а серия появится, когда выйдет озвучка.");
+                    final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                    kb.add(row(KamiGramAnimeStore.Btn.cb("📷 Кадры", "ss" + d.card.id),
+                        KamiGramAnimeStore.Btn.cb("🔗 Связанное", "sr" + d.card.id)));
+                    kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+                    m.inline = kb;
+                    say(account, m);
+                });
+            }, "shiki-resolve").start();
+        });
+    }
+
+    /** Связка Шикимори→AniLibria по названию. Вызывать с фона. */
+    private static int resolveAnilibria(KamiGramShikimori.Details d) {
+        if (d == null || d.card == null || d.card.id == 0) {
+            return 0;
+        }
+        final Integer known = shikiToAnilib.get(d.card.id);
+        if (known != null && known > 0) {
+            return known;
+        }
+        final String[] queries = {d.card.russian, d.card.name};
+        for (String q : queries) {
+            if (q == null || q.trim().isEmpty()) {
+                continue;
+            }
+            final String query = q.trim();
+            try {
+                final KamiGramAnimeApi.Page page = KamiGramAnimeApi.catalog(
+                    KamiGramAnimeApi.f("search", query), 1, 6);
+                if (page == null || page.items.isEmpty()) {
+                    continue;
+                }
+                KamiGramAnimeApi.Release best = page.items.get(0);
+                int bestScore = 0;
+                for (KamiGramAnimeApi.Release r : page.items) {
+                    cacheRelease(r);
+                    final int score = Math.max(matchScore(r.title, query),
+                        matchScore(r.titleAlt, query));
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = r;
+                    }
+                }
+                if (shikiToAnilib.size() > 200) {
+                    shikiToAnilib.clear();
+                }
+                shikiToAnilib.put(d.card.id, best.id);
+                return best.id;
+            } catch (Throwable ignore) {
+            }
+        }
+        return 0;
+    }
+
+    private static int matchScore(String title, String query) {
+        if (title == null || title.isEmpty() || query == null || query.isEmpty()) {
+            return 0;
+        }
+        final String t = title.toLowerCase();
+        final String q = query.toLowerCase();
+        if (t.equals(q)) {
+            return 3;
+        }
+        if (t.startsWith(q) || t.contains(" " + q) || t.contains(q + " ")) {
+            return 2;
+        }
+        if (t.contains(q) || q.contains(t)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    /** 📷 Кадры с Шикимори — обычными фото одно за другим. */
+    private static void sendShots(int account, int shikiId, int backAnilib) {
+        KamiGramShikimori.screenshotsAsync(shikiId, (res, err) -> {
+            if (err != null || res == null || res.isEmpty()) {
+                sayShotEmpty(account, shikiId, backAnilib);
+                return;
+            }
+            final List<KamiGramShikimori.Shot> shots =
+                res.size() > 4 ? res.subList(0, 4) : res;
+            sendShotNext(account, shots, 0, new int[1], shikiId, backAnilib);
+        });
+    }
+
+    private static void sendShotNext(int account, List<KamiGramShikimori.Shot> shots,
+                                     int idx, int[] done, int shikiId, int backAnilib) {
+        if (idx >= shots.size()) {
+            if (done[0] == 0) {
+                sayShotEmpty(account, shikiId, backAnilib);
+            }
+            return;
+        }
+        final KamiGramShikimori.Shot shot = shots.get(idx);
+        final String url = shot.preview.isEmpty() ? shot.original : shot.preview;
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            idx == 0 ? "📷 Кадры" : "");
+        if (idx == 0 || idx == shots.size() - 1) {
+            final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+            kb.add(row(KamiGramAnimeStore.Btn.cb("◀ Назад",
+                    backAnilib > 0 ? "a" + backAnilib : "s" + shikiId),
+                KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+            m.inline = kb;
+        }
+        if (url.isEmpty()) {
+            sendShotNext(account, shots, idx + 1, done, shikiId, backAnilib);
+            return;
+        }
+        KamiGramAnimePhoto.prepare(account, url, (sizes, err) -> {
+            if (sizes != null && !sizes.isEmpty()) {
+                m.photo = sizes;
+                m.photoUrl = url;
+                done[0]++;
+                say(account, m);
+            }
+            sendShotNext(account, shots, idx + 1, done, shikiId, backAnilib);
+        });
+    }
+
+    private static void sayShotEmpty(int account, int shikiId, int backAnilib) {
+        final KamiGramAnimeStore.Msg m = newBotMsg(account, "📷 Кадров пока нет.");
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        kb.add(row(KamiGramAnimeStore.Btn.cb("◀ Назад",
+                backAnilib > 0 ? "a" + backAnilib : "s" + shikiId),
+            KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        say(account, m);
+    }
+
+    /** 🔗 Связанное с Шикимори: сиквелы, предыстории, манга. */
+    private static void sendRelated(int account, int shikiId, int backAnilib) {
+        KamiGramShikimori.relatedAsync(shikiId, (res, err) -> {
+            if (err != null || res == null || res.isEmpty()) {
+                final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                    "🔗 Связанного пока нет.");
+                final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+                kb.add(row(KamiGramAnimeStore.Btn.cb("◀ Назад",
+                        backAnilib > 0 ? "a" + backAnilib : "s" + shikiId),
+                    KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+                m.inline = kb;
+                say(account, m);
+                return;
+            }
+            sendRelatedList(account, shikiId, backAnilib, res);
+        });
+    }
+
+    private static void sendRelatedList(int account, int shikiId, int backAnilib,
+                                        List<KamiGramShikimori.RelEntry> res) {
+        final StringBuilder sb = new StringBuilder("🔗 Связанное\n");
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        int n = 0;
+        for (KamiGramShikimori.RelEntry e : res) {
+            if (e == null) {
+                continue;
+            }
+            if (e.anime == null) {
+                sb.append("\n📖 ").append(cut(e.mangaName, 40));
+                if (!e.relationRu.isEmpty()) {
+                    sb.append(" — ").append(cut(e.relationRu, 24));
+                }
+                continue;
+            }
+            n++;
+            sb.append("\n").append(n).append(". ").append(e.anime.title());
+            if (!e.relationRu.isEmpty()) {
+                sb.append(" — ").append(cut(e.relationRu, 24));
+            }
+            if (e.anime.score > 0) {
+                sb.append(" ⭐").append(fmtRating(e.anime.score));
+            }
+            if (n <= 10) {
+                kb.add(row(KamiGramAnimeStore.Btn.cb(cut(e.anime.title(), 34),
+                    "s" + e.anime.id)));
+            }
+        }
+        if (n == 0 && sb.length() <= 13) {
+            final KamiGramAnimeStore.Msg empty = newBotMsg(account,
+                "🔗 Связанного пока нет.");
+            final ArrayList<List<KamiGramAnimeStore.Btn>> kbEmpty = new ArrayList<>();
+            kbEmpty.add(row(KamiGramAnimeStore.Btn.cb("◀ Назад",
+                    backAnilib > 0 ? "a" + backAnilib : "s" + shikiId),
+                KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+            empty.inline = kbEmpty;
+            say(account, empty);
+            return;
+        }
+        kb.add(row(KamiGramAnimeStore.Btn.cb("◀ Назад",
+                backAnilib > 0 ? "a" + backAnilib : "s" + shikiId),
+            KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+        m.inline = kb;
+        say(account, m);
+    }
+
+    // ------------------------------------------------------------ страница аниме
+
+    private static String joinGenres(String[] genres) {
+        if (genres == null || genres.length == 0) {
+            return "—";
+        }
+        final StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < genres.length && i < 6; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(genres[i]);
+        }
+        return sb.toString();
+    }
+
+    private static void sendAnime(int account, int releaseId, int epPage) {
+        final KamiGramAnimeApi.Detail cached = detailCache.get(releaseId);
+        if (cached != null) {
+            sayRich(account, animeMsg(account, cached, epPage),
+                cached.release.posterUrl());
+            return;
+        }
+        KamiGramAnimeApi.detailAsync(releaseId, (res, err) -> {
+            if (err != null || res == null || res.release == null) {
+                sayError(account, err);
+                return;
+            }
+            cacheDetail(res);
+            sayRich(account, animeMsg(account, res, epPage),
+                res.release.posterUrl());
+        });
+    }
+
+    private static KamiGramAnimeStore.Msg animeMsg(int account, KamiGramAnimeApi.Detail d, int epPage) {
+        final KamiGramAnimeApi.Release r = d.release;
+        final StringBuilder head = new StringBuilder(r.title);
+        if (!r.titleAlt.isEmpty()) {
+            head.append("\n").append(cut(r.titleAlt, 80));
+        }
+        head.append("\n\n");
+        final StringBuilder quote = new StringBuilder();
+        quote.append("⭐ ").append(fmtRating(r.rating));
+        if (r.year > 0) {
+            quote.append(" · ").append(r.year);
+        }
+        if (!r.age.isEmpty()) {
+            quote.append(" · ").append(r.age);
+        }
+        if (!r.type.isEmpty()) {
+            quote.append(" · ").append(r.type);
+        }
+        if (r.ongoing) {
+            quote.append("\n📼 Онгоинг");
+            if (!r.publishDay.isEmpty()) {
+                quote.append(" · ").append(r.publishDay);
+            }
+        } else if (!r.season.isEmpty() || r.year > 0) {
+            quote.append("\n✅ Вышел");
+            if (!r.season.isEmpty()) {
+                quote.append(" · ").append(r.season);
+            }
+        }
+        final String genreLine = joinGenres(r.genres);
+        if (!genreLine.isEmpty() && !"—".equals(genreLine)) {
+            quote.append("\n🎭 ").append(cut(genreLine, 120));
+        }
+        final int eps = d.episodes.isEmpty() ? r.episodesTotal : d.episodes.size();
+        if (eps > 0) {
+            quote.append("\n📺 Серий: ").append(eps);
+            if (r.episodesTotal > eps) {
+                quote.append(" из ").append(r.episodesTotal);
+            }
+        }
+        final StringBuilder tail = new StringBuilder();
+        final String dub = d.dubbers.isEmpty() ? "AniLibria" : d.dubbers;
+        tail.append("\n\n🎙 Озвучка: ").append(cut(dub, 100));
+        String qualities = "";
+        for (KamiGramAnimeApi.Episode e : d.episodes) {
+            final String q = e.qualityLabel();
+            if (q.length() > qualities.length()) {
+                qualities = q;
+            }
+        }
+        if (qualities.isEmpty() && !d.episodes.isEmpty()) {
+            qualities = "480p, 720p, 1080p";
+        }
+        if (!qualities.isEmpty()) {
+            tail.append("\n📼 Качество: ").append(qualities);
+        }
+        if (r.watching > 0) {
+            tail.append("\n👀 Смотрят: ").append(r.watching);
+        }
+        if (!r.description.isEmpty()) {
+            tail.append("\n\n").append(cut(r.description.replace("\r", ""), 500));
+        }
+        final KamiGramAnimeStore.Msg m = newBotMsg(account,
+            head.toString() + quote.toString() + tail.toString());
+        m.quotes.add(new KamiGramAnimeStore.Quote(head.length(), quote.length()));
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        final boolean inW = KamiGramAnimeStore.inList(account, "watching", r.id);
+        final boolean inP = KamiGramAnimeStore.inList(account, "planned", r.id);
+        final boolean inD = KamiGramAnimeStore.inList(account, "postponed", r.id);
+        kb.add(row(KamiGramAnimeStore.Btn.cb((inW ? "✅ " : "⭐ ") + "Смотрю", "w" + r.id),
+            KamiGramAnimeStore.Btn.cb((inP ? "✅ " : "⏳ ") + "В планах", "p" + r.id),
+            KamiGramAnimeStore.Btn.cb((inD ? "✅ " : "📼 ") + "Отложено", "d" + r.id)));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🎧 Сменить озвучку", "dub" + r.id)));
+        // ряд качества — смотрит продолжаемую серию
+        final KamiGramAnimeStore.Entry cont = KamiGramAnimeStore.continueEntry(account, r.id);
+        final int curEp = cont != null && cont.episode > 0 ? cont.episode : 1;
+        if (!d.episodes.isEmpty()) {
+            kb.add(row(KamiGramAnimeStore.Btn.cb("📺 480", "q" + r.id + ":" + curEp + ":480"),
+                KamiGramAnimeStore.Btn.cb("📺 720", "q" + r.id + ":" + curEp + ":720"),
+                KamiGramAnimeStore.Btn.cb("📺 1080", "q" + r.id + ":" + curEp + ":1080")));
+            // сетка серий
+            final int totalPages = Math.max(1,
+                (d.episodes.size() + EP_PER_PAGE - 1) / EP_PER_PAGE);
+            final int pg = Math.min(Math.max(1, epPage), totalPages);
+            ArrayList<KamiGramAnimeStore.Btn> erow = null;
+            for (int i = (pg - 1) * EP_PER_PAGE;
+                 i < Math.min(d.episodes.size(), pg * EP_PER_PAGE); i++) {
+                if (erow == null) {
+                    erow = new ArrayList<>();
+                }
+                final int ord = d.episodes.get(i).ordinal;
+                final boolean sel = cont != null && cont.episode == ord;
+                erow.add(KamiGramAnimeStore.Btn.cb((sel ? "▶" : "") + ord,
+                    "e" + r.id + ":" + ord));
+                if (erow.size() == 3) {
+                    kb.add(erow);
+                    erow = null;
+                }
+            }
+            if (erow != null) {
+                kb.add(erow);
+            }
+            if (totalPages > 1) {
+                final ArrayList<KamiGramAnimeStore.Btn> nav = new ArrayList<>();
+                if (pg > 1) {
+                    nav.add(KamiGramAnimeStore.Btn.cb("◀", "a" + r.id + ":" + (pg - 1)));
+                }
+                nav.add(KamiGramAnimeStore.Btn.cb(pg + "/" + totalPages, "a" + r.id + ":" + pg));
+                if (pg < totalPages) {
+                    nav.add(KamiGramAnimeStore.Btn.cb("▶", "a" + r.id + ":" + (pg + 1)));
+                }
+                kb.add(nav);
+            }
+            kb.add(row(KamiGramAnimeStore.Btn.cb("🔢 Перейти к серии", "goto" + r.id),
+                KamiGramAnimeStore.Btn.cb("🧲 Торренты", "t" + r.id)));
+        } else if (!d.externalPlayer.isEmpty() || !r.alias.isEmpty()) {
+            kb.add(row(KamiGramAnimeStore.Btn.cb("▶ Смотреть на сайте", "pg" + r.id)));
+        }
+        if (r.shikimoriId > 0) {
+            kb.add(row(KamiGramAnimeStore.Btn.cb("📷 Кадры",
+                    "ss" + r.shikimoriId + ":a" + r.id),
+                KamiGramAnimeStore.Btn.cb("🔗 Связанное",
+                    "sr" + r.shikimoriId + ":a" + r.id)));
+        }
+        final ArrayList<KamiGramAnimeStore.Btn> links = new ArrayList<>();
+        if (!r.alias.isEmpty()) {
+            links.add(KamiGramAnimeStore.Btn.url("🌐 Страница", r.pageUrl()));
+        }
+        if (!r.posterUrl().isEmpty()) {
+            links.add(KamiGramAnimeStore.Btn.url("🖼 Постер", r.posterUrl()));
+        }
+        if (!links.isEmpty()) {
+            kb.add(links);
+        }
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        return m;
+    }
+
+    // ------------------------------------------------------------ серии и просмотр
+
+    private static KamiGramAnimeApi.Episode findEpisode(KamiGramAnimeApi.Detail d, int ord) {
+        if (d == null) {
+            return null;
+        }
+        for (KamiGramAnimeApi.Episode e : d.episodes) {
+            if (e.ordinal == ord) {
+                return e;
+            }
+        }
+        if (!d.episodes.isEmpty() && ord >= 1 && ord <= d.episodes.size()) {
+            return d.episodes.get(ord - 1);
+        }
+        return null;
+    }
+
+    private static void sendEpisode(int account, int releaseId, int ord, int tapMsgId,
+                                      int epPage) {
+        final KamiGramAnimeApi.Detail cached = detailCache.get(releaseId);
+        if (cached != null) {
+            sayEpisode(account, cached, ord, tapMsgId, epPage);
+            return;
+        }
+        KamiGramAnimeApi.detailAsync(releaseId, (res, err) -> {
+            if (err != null || res == null || res.release == null) {
+                sayError(account, err);
+                return;
+            }
+            cacheDetail(res);
+            sayEpisode(account, res, ord, tapMsgId, epPage);
+        });
+    }
+
+    private static void sayEpisode(int account, KamiGramAnimeApi.Detail d, int ord,
+                                     int tapMsgId, int epPage) {
+        final KamiGramAnimeApi.Episode e = findEpisode(d, ord);
+        if (e == null) {
+            say(account, animeMsg(account, d, 1));
+            return;
+        }
+        final KamiGramAnimeApi.Release r = d.release;
+        KamiGramAnimeStore.markContinue(account, r.id, r.title, e.ordinal,
+            Math.max(d.episodes.size(), r.episodesTotal));
+        final StringBuilder sb = new StringBuilder(r.title);
+        sb.append("\n▶ ").append(e.ordinal).append(" серия");
+        if (!e.name.isEmpty() && !e.name.equals(String.valueOf(e.ordinal))) {
+            sb.append(" «").append(cut(e.name, 60)).append("»");
+        }
+        if (e.durationSec() > 0) {
+            sb.append("\n\n⏱ ").append(Math.round(e.durationSec() / 60.0)).append(" мин");
+        }
+        final String q = e.qualityLabel();
+        if (!q.isEmpty()) {
+            sb.append("\n📼 ").append(q);
+        }
+        final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        // r141: видео прикреплено сразу — ряд качества и сетка серий
+        // переключают это же видео на месте, выбранная видна (▶/●)
+        final String pref = KamiGramAnimeStore.quality(account);
+        final String curUrl = e.bestHls(pref);
+        final String effQ;
+        if (!curUrl.isEmpty() && curUrl.equals(e.hls1080)) {
+            effQ = "1080";
+        } else if (!curUrl.isEmpty() && curUrl.equals(e.hls720)) {
+            effQ = "720";
+        } else if (!curUrl.isEmpty() && curUrl.equals(e.hls480)) {
+            effQ = "480";
+        } else {
+            effQ = "";
+        }
+        final ArrayList<KamiGramAnimeStore.Btn> qrow = new ArrayList<>();
+        if (!e.hls480.isEmpty()) {
+            qrow.add(KamiGramAnimeStore.Btn.cb(("480".equals(effQ) ? "● " : "") + "480",
+                "q" + r.id + ":" + e.ordinal + ":480"));
+        }
+        if (!e.hls720.isEmpty()) {
+            qrow.add(KamiGramAnimeStore.Btn.cb(("720".equals(effQ) ? "● " : "") + "720",
+                "q" + r.id + ":" + e.ordinal + ":720"));
+        }
+        if (!e.hls1080.isEmpty()) {
+            qrow.add(KamiGramAnimeStore.Btn.cb(
+                ("1080".equals(effQ) ? "● " : "") + "1080",
+                "q" + r.id + ":" + e.ordinal + ":1080"));
+        }
+        if (!qrow.isEmpty()) {
+            kb.add(qrow);
+        }
+        final int totalPages = Math.max(1,
+            (d.episodes.size() + EP_PER_PAGE - 1) / EP_PER_PAGE);
+        final int pg = epPage > 0 ? Math.min(epPage, totalPages)
+            : epPageOf(d, e.ordinal);
+        ArrayList<KamiGramAnimeStore.Btn> erow = null;
+        for (int i = (pg - 1) * EP_PER_PAGE;
+             i < Math.min(d.episodes.size(), pg * EP_PER_PAGE); i++) {
+            if (erow == null) {
+                erow = new ArrayList<>();
+            }
+            final int o = d.episodes.get(i).ordinal;
+            erow.add(KamiGramAnimeStore.Btn.cb((o == e.ordinal ? "▶" : "") + o,
+                "e" + r.id + ":" + o + ":" + pg));
+            if (erow.size() == 3) {
+                kb.add(erow);
+                erow = null;
+            }
+        }
+        if (erow != null) {
+            kb.add(erow);
+        }
+        if (totalPages > 1) {
+            final ArrayList<KamiGramAnimeStore.Btn> pager = new ArrayList<>();
+            if (pg > 1) {
+                pager.add(KamiGramAnimeStore.Btn.cb("◀",
+                    "e" + r.id + ":" + e.ordinal + ":" + (pg - 1)));
+            }
+            pager.add(KamiGramAnimeStore.Btn.cb(pg + "/" + totalPages, "noop"));
+            if (pg < totalPages) {
+                pager.add(KamiGramAnimeStore.Btn.cb("▶",
+                    "e" + r.id + ":" + e.ordinal + ":" + (pg + 1)));
+            }
+            kb.add(pager);
+        }
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🧲 Торренты", "t" + r.id),
+            KamiGramAnimeStore.Btn.cb("◀ К аниме",
+                "a" + r.id + ":" + epPageOf(d, e.ordinal))));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        if (curUrl.isEmpty()) {
+            m.text += "\n\n⏳ Видео этой серии ещё готовится — загляните позже.";
+            sayRich(account, m, e.previewUrl());
+            return;
+        }
+        final long docId = KamiGramAnimePlayer.docIdFor(r.id, e.ordinal);
+        KamiGramAnimePlayer.register(docId, curUrl);
+        m.videoDoc = docId;
+        m.videoW = 1280;
+        m.videoH = 720;
+        m.videoDur = (int) Math.round(e.durationSec());
+        m.videoName = r.title + " — " + e.ordinal + " серия";
+        m.videoUrl = curUrl;
+        sayRichVideo(account, m, e.previewUrl(), r.posterUrl(), tapMsgId);
+    }
+
+    /** Серия — в родном видеоплеере Telegram. */
+    private static void playHls(int account, ChatActivity parent, int releaseId, int ord,
+                                String quality) {
+        final KamiGramAnimeApi.Detail cached = detailCache.get(releaseId);
+        if (cached != null) {
+            playHlsReady(account, parent, cached, ord, quality);
+            return;
+        }
+        toast(parent, "⏳ Загружаю серию…");
+        KamiGramAnimeApi.detailAsync(releaseId, (res, err) -> {
+            if (err != null || res == null) {
+                toast(parent, err != null ? err : "не получилось загрузить");
+                return;
+            }
+            cacheDetail(res);
+            playHlsReady(account, parent, res, ord, quality);
+        });
+    }
+
+    private static void playHlsReady(int account, ChatActivity parent,
+                                     KamiGramAnimeApi.Detail d, int ord, String quality) {
+        final KamiGramAnimeApi.Episode e = findEpisode(d, ord);
+        if (e == null || !e.hasVideo()) {
+            toast(parent, "У этой серии пока нет видео");
+            return;
+        }
+        final String url = e.bestHls(quality);
+        if (url.isEmpty()) {
+            toast(parent, "Нет потока в этом качестве");
+            return;
+        }
+        KamiGramAnimeStore.markContinue(account, d.release.id, d.release.title, e.ordinal,
+            Math.max(d.episodes.size(), d.release.episodesTotal));
+        KamiGramAnimePlayer.open(account, parent, d, e, url);
+    }
+
+    /** Страница релиза — во встроенном браузере Telegram. */
+    private static void openReleasePage(int account, ChatActivity parent, int releaseId) {
+        final KamiGramAnimeApi.Detail cached = detailCache.get(releaseId);
+        if (cached != null && cached.release != null && !cached.release.alias.isEmpty()) {
+            Browser.openUrl(callbackContext(parent), cached.release.pageUrl());
+            return;
+        }
+        final KamiGramAnimeApi.Release r = releaseCache.get(releaseId);
+        if (r != null && !r.alias.isEmpty()) {
+            Browser.openUrl(callbackContext(parent), r.pageUrl());
+            return;
+        }
+        toast(parent, "⏳ Загружаю…");
+        KamiGramAnimeApi.detailAsync(releaseId, (res, err) -> {
+            if (err != null || res == null || res.release == null
+                || res.release.alias.isEmpty()) {
+                toast(parent, err != null ? err : "не получилось загрузить");
+                return;
+            }
+            cacheDetail(res);
+            Browser.openUrl(callbackContext(parent), res.release.pageUrl());
+        });
+    }
+
+    private static String fmtSize(long bytes) {
+        if (bytes <= 0) {
+            return "";
+        }
+        if (bytes >= 1024L * 1024 * 1024) {
+            return String.format("%.1f ГБ", bytes / (1024.0 * 1024 * 1024));
+        }
+        if (bytes >= 1024L * 1024) {
+            return String.format("%d МБ", bytes / (1024 * 1024));
+        }
+        return String.format("%d КБ", bytes / 1024);
+    }
+
+    private static void sendTorrents(int account, int releaseId) {
+        final KamiGramAnimeApi.Detail cached = detailCache.get(releaseId);
+        if (cached != null) {
+            sayTorrents(account, cached);
+            return;
+        }
+        KamiGramAnimeApi.detailAsync(releaseId, (res, err) -> {
+            if (err != null || res == null) {
+                sayError(account, err);
+                return;
+            }
+            cacheDetail(res);
+            sayTorrents(account, res);
+        });
+    }
+
+    private static void sayTorrents(int account, KamiGramAnimeApi.Detail d) {
+        if (d.torrents.isEmpty()) {
+            final KamiGramAnimeStore.Msg m = newBotMsg(account,
+                "🧲 Торрентов для «" + cut(d.release.title, 50) + "» пока нет.\n\n"
+                    + "Смотрите онлайн — все серии уже в боте.");
+            final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+            kb.add(row(KamiGramAnimeStore.Btn.cb("◀ К аниме", "a" + d.release.id)));
+            kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+            m.inline = kb;
+            say(account, m);
+            return;
+        }
+        final ArrayList<KamiGramAnimeApi.Torrent> list = new ArrayList<>(d.torrents);
+        for (int i = 0; i < list.size(); i++) {
+            for (int j = i + 1; j < list.size(); j++) {
+                if (list.get(j).seeders > list.get(i).seeders) {
+                    final KamiGramAnimeApi.Torrent tmp = list.get(i);
+                    list.set(i, list.get(j));
+                    list.set(j, tmp);
+                }
+            }
+        }
+        final StringBuilder sb = new StringBuilder("🧲 Торренты — ")
+            .append(d.release.title).append("\n");
+        final int show = Math.min(list.size(), 8);
+        for (int i = 0; i < show; i++) {
+            final KamiGramAnimeApi.Torrent t = list.get(i);
+            sb.append("\n").append(i + 1).append(". ");
+            if (!t.label.isEmpty()) {
+                sb.append(t.label).append(" ");
+            }
+            if (!t.quality.isEmpty()) {
+                sb.append(t.quality).append(" ");
+            }
+            final String size = fmtSize(t.size);
+            if (!size.isEmpty()) {
+                sb.append("· ").append(size).append(" ");
+            }
+            sb.append("· 🌱 ").append(t.seeders);
+        }
+        final KamiGramAnimeStore.Msg m = newBotMsg(account, sb.toString());
+        final ArrayList<List<KamiGramAnimeStore.Btn>> kb = new ArrayList<>();
+        for (int i = 0; i < show; i++) {
+            final KamiGramAnimeApi.Torrent t = list.get(i);
+            if (t.magnet.isEmpty()) {
+                continue;
+            }
+            String label = (i + 1) + ". ";
+            label += t.quality.isEmpty() ? cut(t.label, 24) : t.quality;
+            final String size = fmtSize(t.size);
+            if (!size.isEmpty()) {
+                label += " · " + size;
+            }
+            kb.add(row(KamiGramAnimeStore.Btn.url(cut(label, 36), t.magnet)));
+        }
+        kb.add(row(KamiGramAnimeStore.Btn.cb("◀ К аниме", "a" + d.release.id)));
+        kb.add(row(KamiGramAnimeStore.Btn.cb("🏠 Главная", "m")));
+        m.inline = kb;
+        say(account, m);
+    }
+
+    private static void toggleUserList(int account, ChatActivity parent, String list, int releaseId) {
+        String name = "";
+        int total = 0;
+        final KamiGramAnimeApi.Detail d = detailCache.get(releaseId);
+        if (d != null && d.release != null) {
+            name = d.release.title;
+            total = Math.max(d.episodes.size(), d.release.episodesTotal);
+        } else {
+            final KamiGramAnimeApi.Release r = releaseCache.get(releaseId);
+            if (r != null) {
+                name = r.title;
+                total = r.episodesTotal;
+            }
+        }
+        if (name.isEmpty()) {
+            toast(parent, "⏳ Загружаю…");
+            KamiGramAnimeApi.detailAsync(releaseId, (res, err) -> {
+                if (err != null || res == null || res.release == null) {
+                    toast(parent, err != null ? err : "не получилось загрузить");
+                    return;
+                }
+                cacheDetail(res);
+                toggleUserList(account, parent, list, releaseId);
+            });
+            return;
+        }
+        final boolean now = KamiGramAnimeStore.toggleList(account, list, releaseId, name, total);
+        final String title = "watching".equals(list) ? "«Смотрю»"
+            : ("planned".equals(list) ? "«В планах»" : "«Отложено»");
+        toast(parent, now ? "Добавлено в " + title : "Убрано из " + title);
+        // обновлённая страница с актуальными галочками
+        if (d != null) {
+            say(account, animeMsg(account, d, 1));
+        } else {
+            sendAnime(account, releaseId, 1);
+        }
+    }
+
+    // ------------------------------------------------------------ удаление сообщений
+
+    /** Локальное удаление сообщений бота (перехват deleteMessages). */
+    public static void deleteBotMessages(int account, ArrayList<Integer> messages) {
+        try {
+            if (messages == null || messages.isEmpty()) {
+                return;
+            }
+            KamiGramAnimeStore.deleteIds(account, messages);
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    final MessagesController mc = MessagesController.getInstance(account);
+                    if (mc != null) {
+                        // освежаем топ диалога и превью
+                        final List<KamiGramAnimeStore.Msg> hist =
+                            KamiGramAnimeStore.history(account);
+                        final TLRPC.Dialog d = mc.dialogs_dict.get(BOT_ID);
+                        if (!hist.isEmpty()) {
+                            final KamiGramAnimeStore.Msg last = hist.get(hist.size() - 1);
+                            if (d != null) {
+                                d.top_message = last.id;
+                                d.last_message_date = last.date;
+                            }
+                            final MessageObject prev = buildMessage(account, last, false);
+                            if (prev != null) {
+                                final ArrayList<MessageObject> preview = new ArrayList<>(1);
+                                preview.add(prev);
+                                mc.dialogMessage.put(BOT_ID, preview);
+                            }
+                        } else {
+                            if (d != null) {
+                                d.top_message = 0;
+                            }
+                            mc.dialogMessage.remove(BOT_ID);
+                        }
+                    }
+                    NotificationCenter.getInstance(account).postNotificationName(
+                        NotificationCenter.messagesDeleted, new ArrayList<>(messages),
+                        0L, false, false, false, 0);
+                    NotificationCenter.getInstance(account)
+                        .postNotificationName(NotificationCenter.dialogsNeedReload);
+                } catch (Throwable t) {
+                    KamiGramLog.e(t);
+                }
+            });
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    // ------------------------------------------------------------ клавиатура бота
+
+    /**
+     * Нижняя клавиатура «Профиль / Каталог / Главная» (перехват
+     * MediaDataController.loadBotKeyboard — база Telegram о боте не знает,
+     * поэтому отвечаем сами).
+     */
+    public static void postBotKeyboard(int account,
+                                       org.telegram.messenger.MessagesStorage.TopicKey topicKey) {
+        AndroidUtilities.runOnUIThread(() -> {
+            try {
+                final KamiGramAnimeStore.Msg m = new KamiGramAnimeStore.Msg();
+                m.id = Integer.MAX_VALUE;
+                m.out = false;
+                m.date = now();
+                m.text = "";
+                m.reply = mainReplyKeyboard();
+                final TLRPC.TL_message tl = buildTlMessage(account, m);
+                if (tl == null) {
+                    return;
+                }
+                NotificationCenter.getInstance(account).postNotificationName(
+                    NotificationCenter.botKeyboardDidLoad, tl, topicKey);
+            } catch (Throwable t) {
+                KamiGramLog.e(t);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ глобальный поиск
+
+    /**
+     * Подмешиваем бота в серверную выдачу (SearchAdapterHelper):
+     * по запросу «аниме» он появляется первым — как настоящий бот.
+     */
+    public static void maybeInjectSearch(int account, String query,
+                                         ArrayList<TLObject> globalSearch,
+                                         androidx.collection.LongSparseArray<TLObject> globalSearchMap) {
+        try {
+            if (query == null || globalSearch == null || globalSearchMap == null) {
+                return;
+            }
+            final String q = query.trim().toLowerCase();
+            if (q.isEmpty()) {
+                return;
+            }
+            final boolean match = q.contains("аниме") || q.contains("anime")
+                || "аним".equals(q) || "@anime".equals(q);
+            if (!match) {
+                return;
+            }
+            if (globalSearchMap.get(BOT_ID) != null) {
+                return;
+            }
+            final TLRPC.User bot = getBotUser();
+            if (bot == null) {
+                return;
+            }
+            globalSearch.add(0, bot);
+            globalSearchMap.put(BOT_ID, bot);
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    // ------------------------------------------------------------ сетевой перехват
+
+    private static long peerUserId(TLRPC.InputPeer peer) {
+        try {
+            if (peer instanceof TLRPC.TL_inputPeerUser) {
+                return peer.user_id;
+            }
+        } catch (Throwable ignore) {
+        }
+        return 0;
+    }
+
+    private static long dialogPeerUserId(TLRPC.InputDialogPeer peer) {
+        try {
+            if (peer instanceof TLRPC.TL_inputDialogPeer) {
+                return peerUserId(((TLRPC.TL_inputDialogPeer) peer).peer);
+            }
+        } catch (Throwable ignore) {
+        }
+        return 0;
+    }
+
+    private static long inputUserId(TLRPC.InputUser user) {
+        try {
+            if (user instanceof TLRPC.TL_inputUser) {
+                return user.user_id;
+            }
+        } catch (Throwable ignore) {
+        }
+        return 0;
+    }
+
+    private static void answer(RequestDelegate onComplete, TLObject response) {
+        if (onComplete == null) {
+            return;
+        }
+        try {
+            onComplete.run(response, null);
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+        }
+    }
+
+    // ------------------------------------------------------------ инлайн-поиск: r141
+
+    /**
+     * Тап по результату инлайн-поиска @anime. Вместо отправки в чужой чат
+     * открываем бота: продолжение смотрения — сразу видео, новое — страница
+     * тайтла. true — тап наш, дальше не отправлять.
+     */
+    public static boolean handleInlineTap(BaseFragment fragment,
+                                          AccountInstance accountInstance,
+                                          TLRPC.BotInlineResult result,
+                                          Map<String, String> params) {
+        try {
+            if (result == null || result.id == null || !result.id.startsWith("a")) {
+                return false;
+            }
+            boolean ours = false;
+            if (params != null) {
+                try {
+                    ours = Long.parseLong(params.get("bot")) == BOT_ID;
+                } catch (Throwable ignore) {
+                }
+            }
+            if (!ours) {
+                try {
+                    Integer.parseInt(result.id.substring(1));
+                    ours = true;
+                } catch (Throwable ignore) {
+                    return false;
+                }
+            }
+            if (accountInstance == null) {
+                return true;
+            }
+            final int account = accountInstance.getCurrentAccount();
+            final int aid = Integer.parseInt(result.id.substring(1));
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    openBotChat(fragment, account);
+                    final KamiGramAnimeStore.Entry cont =
+                        KamiGramAnimeStore.continueEntry(account, aid);
+                    if (cont != null && cont.episode > 0) {
+                        sendEpisode(account, aid, cont.episode, 0, 0);
+                    } else {
+                        sendAnime(account, aid, 1);
+                    }
+                } catch (Throwable t) {
+                    KamiGramLog.e(t);
+                }
+            });
+            return true;
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+            return false;
+        }
+    }
+
+    /** Инлайн-подсказки: поиск по AniLibria, пусто — популярное. */
+    private static void answerInlineResults(TLRPC.TL_messages_getInlineBotResults req,
+                                            RequestDelegate onComplete) {
+        final String query = req.query == null ? "" : req.query.trim();
+        new Thread(() -> {
+            final TLRPC.TL_messages_botResults res = new TLRPC.TL_messages_botResults();
+            try {
+                res.query_id = System.currentTimeMillis() * 1000L
+                    + (int) (Math.random() * 1000);
+            } catch (Throwable ignore) {
+                res.query_id = 1;
+            }
+            res.next_offset = "";
+            res.cache_time = 0;
+            res.gallery = false;
+            try {
+                final KamiGramAnimeApi.Page page;
+                if (query.isEmpty()) {
+                    page = KamiGramAnimeApi.catalog(
+                        KamiGramAnimeApi.f("sorting", "RATING_DESC"), 1, 8);
+                } else {
+                    page = KamiGramAnimeApi.catalog(
+                        KamiGramAnimeApi.f("search", query), 1, 8);
+                }
+                if (page != null && page.items != null) {
+                    for (KamiGramAnimeApi.Release r : page.items) {
+                        if (r == null || r.id == 0) {
+                            continue;
+                        }
+                        cacheRelease(r);
+                        res.results.add(inlineArticle(r));
+                    }
+                }
+            } catch (Throwable t) {
+                KamiGramLog.e(t);
+            }
+            answer(onComplete, res);
+        }, "anime-inline").start();
+    }
+
+    private static TLRPC.TL_botInlineResult inlineArticle(KamiGramAnimeApi.Release r) {
+        final TLRPC.TL_botInlineResult it = new TLRPC.TL_botInlineResult();
+        it.id = "a" + r.id;
+        it.type = "article";
+        it.title = r.title == null || r.title.isEmpty() ? "Аниме" : r.title;
+        final StringBuilder desc = new StringBuilder();
+        if (r.rating > 0) {
+            desc.append("⭐").append(fmtRating(r.rating));
+        }
+        if (r.year > 0) {
+            if (desc.length() > 0) {
+                desc.append(" · ");
+            }
+            desc.append(r.year);
+        }
+        if (r.episodesTotal > 0) {
+            if (desc.length() > 0) {
+                desc.append(" · ");
+            }
+            desc.append(r.episodesTotal).append(" эп.");
+        }
+        if (r.ongoing) {
+            if (desc.length() > 0) {
+                desc.append(" · ");
+            }
+            desc.append("онгоинг");
+        }
+        it.description = desc.toString();
+        final String poster = r.posterUrl();
+        if (!poster.isEmpty()) {
+            final TLRPC.TL_webDocument thumb = new TLRPC.TL_webDocument();
+            thumb.url = poster;
+            thumb.access_hash = 0;
+            thumb.size = 0;
+            thumb.mime_type = mimeForUrl(poster);
+            it.thumb = thumb;
+            final TLRPC.TL_webDocument content = new TLRPC.TL_webDocument();
+            content.url = poster;
+            content.access_hash = 0;
+            content.size = 0;
+            content.mime_type = thumb.mime_type;
+            it.content = content;
+        }
+        final TLRPC.TL_botInlineMessageText msg = new TLRPC.TL_botInlineMessageText();
+        msg.message = it.title;
+        it.send_message = msg;
+        return it;
+    }
+
+    private static String mimeForUrl(String url) {
+        if (url == null) {
+            return "image/jpeg";
+        }
+        final String u = url.toLowerCase();
+        if (u.contains(".png")) {
+            return "image/png";
+        }
+        if (u.contains(".webp")) {
+            return "image/webp";
+        }
+        if (u.contains(".gif")) {
+            return "image/gif";
+        }
+        return "image/jpeg";
+    }
+
+    /**
+     * Перехват запросов к боту в ConnectionsManager.sendRequestInternal.
+     * Возвращает true, если запрос обработан локально и в сеть идти не нужно.
+     */
+    public static boolean interceptRequest(TLObject object, RequestDelegate onComplete) {
+        try {
+            if (object == null) {
+                return false;
+            }
+            // @anime резолвится локально — настоящий серверный тёзка не нужен
+            if (object instanceof TLRPC.TL_contacts_resolveUsername) {
+                final String username = ((TLRPC.TL_contacts_resolveUsername) object).username;
+                if (isAnimeUsername(username)) {
+                    final TLRPC.TL_contacts_resolvedPeer res =
+                        new TLRPC.TL_contacts_resolvedPeer();
+                    final TLRPC.TL_peerUser peer = new TLRPC.TL_peerUser();
+                    peer.user_id = BOT_ID;
+                    res.peer = peer;
+                    res.users = new ArrayList<>();
+                    res.users.add(getBotUser());
+                    res.chats = new ArrayList<>();
+                    answer(onComplete, res);
+                    return true;
+                }
+                return false;
+            }
+            // r141: инлайн-поиск @anime — подсказки отвечаем сами
+            if (object instanceof TLRPC.TL_messages_getInlineBotResults) {
+                final TLRPC.TL_messages_getInlineBotResults req =
+                    (TLRPC.TL_messages_getInlineBotResults) object;
+                if (inputUserId(req.bot) == BOT_ID) {
+                    answerInlineResults(req, onComplete);
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_users_getFullUser) {
+                if (inputUserId(((TLRPC.TL_users_getFullUser) object).id) == BOT_ID) {
+                    answer(onComplete, getBotFull());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_getCommonChats) {
+                if (inputUserId(((TLRPC.TL_messages_getCommonChats) object).user_id) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_messages_chats());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_getHistory) {
+                if (peerUserId(((TLRPC.TL_messages_getHistory) object).peer) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_messages_messages());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_readHistory) {
+                if (peerUserId(((TLRPC.TL_messages_readHistory) object).peer) == BOT_ID) {
+                    final TLRPC.TL_messages_affectedMessages fake =
+                        new TLRPC.TL_messages_affectedMessages();
+                    fake.pts = -1;
+                    fake.pts_count = 0;
+                    answer(onComplete, fake);
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_getPeerSettings) {
+                if (peerUserId(((TLRPC.TL_messages_getPeerSettings) object).peer) == BOT_ID) {
+                    final TLRPC.TL_messages_peerSettings res =
+                        new TLRPC.TL_messages_peerSettings();
+                    res.settings = new TLRPC.TL_peerSettings();
+                    answer(onComplete, res);
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_getPeerDialogs) {
+                final ArrayList<TLRPC.InputDialogPeer> peers =
+                    ((TLRPC.TL_messages_getPeerDialogs) object).peers;
+                if (peers != null && !peers.isEmpty()) {
+                    boolean hasBot = false;
+                    boolean hasOther = false;
+                    for (TLRPC.InputDialogPeer p : peers) {
+                        if (dialogPeerUserId(p) == BOT_ID) {
+                            hasBot = true;
+                        } else {
+                            hasOther = true;
+                        }
+                    }
+                    if (hasBot && !hasOther) {
+                        answer(onComplete, new TLRPC.TL_messages_peerDialogs());
+                        return true;
+                    }
+                    if (hasBot) {
+                        for (int i = peers.size() - 1; i >= 0; i--) {
+                            if (dialogPeerUserId(peers.get(i)) == BOT_ID) {
+                                peers.remove(i);
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_toggleDialogPin) {
+                if (dialogPeerUserId(((TLRPC.TL_messages_toggleDialogPin) object).peer) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_boolTrue());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_updatePinnedMessage) {
+                if (peerUserId(((TLRPC.TL_messages_updatePinnedMessage) object).peer) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_updates());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_photos_getUserPhotos) {
+                if (inputUserId(((TLRPC.TL_photos_getUserPhotos) object).user_id) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_photos_photos());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_contacts_block
+                || object instanceof TLRPC.TL_contacts_unblock) {
+                final TLRPC.InputPeer peer = object instanceof TLRPC.TL_contacts_block
+                    ? ((TLRPC.TL_contacts_block) object).id
+                    : ((TLRPC.TL_contacts_unblock) object).id;
+                if (peerUserId(peer) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_boolTrue());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_folders_editPeerFolders) {
+                final ArrayList<TLRPC.TL_inputFolderPeer> peers =
+                    ((TLRPC.TL_folders_editPeerFolders) object).folder_peers;
+                if (peers != null && !peers.isEmpty()) {
+                    boolean hasBot = false;
+                    boolean hasOther = false;
+                    for (TLRPC.TL_inputFolderPeer p : peers) {
+                        if (p != null && peerUserId(p.peer) == BOT_ID) {
+                            hasBot = true;
+                        } else {
+                            hasOther = true;
+                        }
+                    }
+                    if (hasBot && !hasOther) {
+                        // одиночный перенос бота уже обработан локально в setFolder
+                        answer(onComplete, new TLRPC.TL_updates());
+                        return true;
+                    }
+                    if (hasBot) {
+                        for (int i = peers.size() - 1; i >= 0; i--) {
+                            final TLRPC.TL_inputFolderPeer p = peers.get(i);
+                            if (p != null && peerUserId(p.peer) == BOT_ID) {
+                                peers.remove(i);
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            if (object instanceof TL_account.updateNotifySettings) {
+                final TLRPC.InputNotifyPeer peer =
+                    ((TL_account.updateNotifySettings) object).peer;
+                if (peer instanceof TLRPC.TL_inputNotifyPeer
+                    && peerUserId(((TLRPC.TL_inputNotifyPeer) peer).peer) == BOT_ID) {
+                    answer(onComplete, new TLRPC.TL_boolTrue());
+                    return true;
+                }
+                return false;
+            }
+            if (object instanceof TLRPC.TL_messages_setTyping
+                || object instanceof TLRPC.TL_messages_setEncryptedTyping) {
+                final TLRPC.InputPeer peer = object instanceof TLRPC.TL_messages_setTyping
+                    ? ((TLRPC.TL_messages_setTyping) object).peer
+                    : null;
+                if (peer != null && peerUserId(peer) == BOT_ID) {
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        } catch (Throwable t) {
+            KamiGramLog.e(t);
+            return false;
+        }
+    }
+}

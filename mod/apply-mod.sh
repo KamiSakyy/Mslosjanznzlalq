@@ -3587,6 +3587,38 @@ else
     skip "P140 Шикимори отключён (ZERO_TRAFFIC=0)"
 fi
 
+# =============================================================================
+# P141. r141 — серии сразу видео + инлайн-поиск @anime.
+#      Серия — сразу прикреплённое видео (тап играет родным плеером, кнопки
+#      «Смотреть» больше нет; серии и качество переключают это же видео),
+#      из любого чата работает инлайн-поиск @anime. Файлы — в mod/edited/r141/
+#      (правка из дерева handoff/telegram-src/), кладутся прямым копированием.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R141="$SCRIPT_DIR/edited/r141"
+    [ -d "$EDITED_R141" ] || die "P141: нет $EDITED_R141"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java \
+    ; do
+        [ -f "$EDITED_R141/$f" ] || die "P141: нет $EDITED_R141/$f"
+        cp -f "$EDITED_R141/$f" "$TG_DIR/$f" || die "P141: не скопировался $f"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "handleInlineTap" || die "P141: бот без инлайн-тапа"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "buildChatDocument" || die "P141: бот без видео"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "KamiGramAnimePlayer.open" || die "P141: бот без плеера"
+    has "$KAMI_PKG/KamiGramAnimeStore.java" "videoUrl" || die "P141: хранилище без видео"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "hlsRegistry" || die "P141: плеер без реестра"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_ANIME_INLINE_TAP_R141" || die "P141: нет перехвата инлайн-тапа"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_ANIME_CALLBACK_R138" || die "P141: файл без правок мода: SendMessagesHelper"
+    ok "P141 r141: серии сразу видео + инлайн-поиск @anime"
+else
+    skip "P141 видео серий отключено (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
