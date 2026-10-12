@@ -3461,6 +3461,48 @@ else
     skip "P137 отключено (ZERO_TRAFFIC=0)"
 fi
 
+# =============================================================================
+# P138. r138 — ЛОКАЛЬНЫЙ БОТ @anime («Смотреть аниме»).
+#      Обычный чат Telegram: родной ChatActivity, родные инлайн-кнопки и
+#      reply-клавиатура, родной список диалогов, поиск и профиль. Бот живёт
+#      только в моде (пользователь, история и ответы — на устройстве), аниме —
+#      из публичного Aniliberty API v1 (каталог, детали, случайка, жанры),
+#      просмотр — во встроенном браузере Telegram и системном плеере (HLS).
+#      Сервер Telegram о боте не знает: все запросы в его сторону отвечаются
+#      локально. Входы: t.me/anime, @anime, глобальный поиск, список диалогов,
+#      центр Sakura («⛩ Смотреть аниме»).
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    mkdir -p "$KAMI_PKG"
+    for f in KamiGramAnimeApi KamiGramAnimeStore KamiGramAnimeBot; do
+        [ -f "$KAMIGRAM_SRC/$f.java" ] || die "P138: нет $KAMIGRAM_SRC/$f.java"
+        cp -f "$KAMIGRAM_SRC/$f.java" "$KAMI_PKG/$f.java"
+    done
+    [ -f "$KAMIGRAM_SRC/KamiGramCenter.java" ] || die "P138: нет KamiGramCenter.java"
+    cp -f "$KAMIGRAM_SRC/KamiGramCenter.java" "$KAMI_PKG/KamiGramCenter.java"
+    python3 "$KAMIGRAM_SRC/apply_anime_bot.py" "$TG_DIR" || die "P138: хуки бота @anime не встали"
+    has "$KAMI_PKG/KamiGramCenter.java" "Смотреть аниме" || die "P138: в центре нет пункта аниме"
+    has "$KAMI_PKG/KamiGramCenter.java" "KamiGramAnimeBot.openFromCenter" || die "P138: центр не открывает бота"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_USER_R138" || die "P138: нет хука getUser"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_DIALOG_R138" || die "P138: нет хука getDialogs"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_LOAD_R138" || die "P138: нет хука loadMessages"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_DELETE_R138" || die "P138: нет хука deleteDialog"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_FOLDER_R138" || die "P138: нет хука addDialogToFolder"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_ANIME_CALLBACK_R138" || die "P138: нет хука sendCallback"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_ANIME_SEND_R138" || die "P138: нет хука sendMessage"
+    has "$JAVA_ROOT/org/telegram/tgnet/ConnectionsManager.java" "KAMIGRAM_ANIME_NET_R138" || die "P138: нет хука sendRequestInternal"
+    has "$JAVA_ROOT/org/telegram/ui/LaunchActivity.java" "KAMIGRAM_ANIME_LINK_R138" || die "P138: нет хука runLinkRequest"
+    has "$JAVA_ROOT/org/telegram/ui/Adapters/SearchAdapterHelper.java" "KAMIGRAM_ANIME_SEARCH_R138" || die "P138: нет хука поиска"
+    has "$JAVA_ROOT/org/telegram/ui/Adapters/SearchAdapterHelper.java" "KAMIGRAM_ANIME_SEARCH2_R138" || die "P138: нет хука поиска-2"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_FOLDER2_R138" || die "P138: нет хука группового архива"
+    has "$JAVA_ROOT/org/telegram/messenger/MessagesController.java" "KAMIGRAM_ANIME_DELMSG_R138" || die "P138: нет хука удаления сообщений"
+    has "$JAVA_ROOT/org/telegram/messenger/MediaDataController.java" "KAMIGRAM_ANIME_BOTKB_R138" || die "P138: нет хука клавиатуры бота"
+    ok "P138 r138: локальный бот @anime — чат, кнопки, каталог, серии, списки, поиск и профиль"
+else
+    skip "P138 бот @anime отключён (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
