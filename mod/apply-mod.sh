@@ -3553,6 +3553,40 @@ else
     skip "P139 плеер аниме отключён (ZERO_TRAFFIC=0)"
 fi
 
+# =============================================================================
+# P140. r140 — Шикимори в боте @anime + фото в чате.
+#      Календарь выхода серий, кадры и связанное — с Шикимори; постеры
+#      и превью серий — обычными фото-сообщениями (готовит родной конвейер
+#      фото Telegram); в сетке серий выбранная видна сразу (▶); длительность
+#      серий — в секундах, как отдаёт API. Файлы — в mod/edited/r140/
+#      (правка из дерева handoff/telegram-src/), кладутся прямым копированием.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R140="$SCRIPT_DIR/edited/r140"
+    [ -d "$EDITED_R140" ] || die "P140: нет $EDITED_R140"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeApi.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramShikimori.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePhoto.java \
+    ; do
+        [ -f "$EDITED_R140/$f" ] || die "P140: нет $EDITED_R140/$f"
+        cp -f "$EDITED_R140/$f" "$TG_DIR/$f" || die "P140: не скопировался $f"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "KamiGramAnimePlayer.open" || die "P140: бот без плеера"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "KamiGramShikimori" || die "P140: бот без Шикимори"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "KamiGramAnimePhoto" || die "P140: бот без фото"
+    has "$KAMI_PKG/KamiGramAnimeApi.java" "shikimoriId" || die "P140: API без связки Шикимори"
+    has "$KAMI_PKG/KamiGramAnimeStore.java" "photoUrl" || die "P140: хранилище без фото"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "durationSec" || die "P140: плеер со старой длительностью"
+    ok "P140 r140: Шикимори и фото в боте @anime"
+else
+    skip "P140 Шикимори отключён (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
