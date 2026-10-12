@@ -220,13 +220,13 @@ public final class KamiGramFbRealtime {
                         java.util.Collections.sort(list, new java.util.Comparator<TLRPC.Dialog>() {
                             @Override
                             public int compare(TLRPC.Dialog left, TLRPC.Dialog right) {
-                                return Integer.compare(right.date, left.date);
+                                return Integer.compare(right.last_message_date, left.last_message_date);
                             }
                         });
                         for (int a = 0; a < list.size() && a < MAX_ROOM_STREAMS; a++) {
                             TLRPC.Dialog dialog = list.get(a);
                             String room = KamiGramFirebase.roomFor(currentAccount, dialog.id);
-                            noteRoom(room, dialog.date);
+                            noteRoom(room, dialog.last_message_date);
                             subscribeRoom(currentAccount, room);
                         }
                     } catch (Throwable throwable) {

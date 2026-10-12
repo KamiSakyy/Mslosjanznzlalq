@@ -119,7 +119,7 @@ public final class KamiGramFbTransport {
                 return answerDifference(account, object, onComplete);
             }
             if (isStateRequest(object)) {
-                answer(account, stateResponse(account), onComplete);
+                answer(onComplete, stateResponse(account));
                 return true;
             }
             if (!KamiGramFirebase.killMtproto()) {
