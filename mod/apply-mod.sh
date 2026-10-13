@@ -3693,6 +3693,39 @@ else
     skip "P143 большой каталог отключён (ZERO_TRAFFIC=0)"
 fi
 
+# =============================================================================
+# P144. r144 — бот правит свои сообщения, аватар из сборки, потоки как в app.
+#      Озвучки/серии/качество правят то же сообщение вместо новых; аватарка
+#      Эмилия готовится из локальной иконки; заголовки и типы потоков —
+#      как в рабочем приложении. Файлы — в mod/edited/r144/.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R144="$SCRIPT_DIR/edited/r144"
+    [ -d "$EDITED_R144" ] || die "P144: нет $EDITED_R144"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePhoto.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/secretmedia/ExtendedDefaultDataSource.java \
+    ; do
+        [ -f "$EDITED_R144/$f" ] || die "P144: нет $EDITED_R144/$f"
+        cp -f "$EDITED_R144/$f" "$TG_DIR/$f" || die "P144: не скопировался $f"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "editMsg" || die "P144: бот без правки сообщений"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "showText" || die "P144: бот без правки текста"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "deliverVideo" || die "P144: бот без подачи видео"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "prepareLocal" || die "P144: аватар не из сборки"
+    has "$KAMI_PKG/KamiGramAnimeStore.java" "updateMsg" || die "P144: нет обновления записи"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "streamUa" || die "P144: плеер без заголовков"
+    has "$KAMI_PKG/KamiGramAnimePhoto.java" "prepareLocal" || die "P144: нет готовки локальной картинки"
+    has "$JAVA_ROOT/org/telegram/messenger/secretmedia/ExtendedDefaultDataSource.java" "KAMIGRAM_ANIME_REFERER_R143" || die "P144: нет заголовка в запросах"
+    ok "P144 r144: правка сообщений + аватар из сборки + потоки как в app"
+else
+    skip "P144 правки r144 отключены (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
