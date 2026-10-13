@@ -40,6 +40,12 @@ public final class KamiGramAnimePlayer {
      * Плеер забирает ссылку отсюда по document.id (ставится при показе).
      */
     private static final Map<Long, String> hlsRegistry = new HashMap<>();
+    /**
+     * Заголовок источника по хосту потока: ставится при выборе серии,
+     * плеер подставляет его в запросы чанков (иначе часть источников
+     * отдаёт плейлист, но режет сегменты).
+     */
+    private static final Map<String, String> refererByHost = new HashMap<>();
 
     /** Тип потока прикреплённого видео: hls или mp4 (прогрессивный). */
     private static final Map<Long, String> kindRegistry = new HashMap<>();
