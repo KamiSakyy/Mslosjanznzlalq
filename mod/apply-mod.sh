@@ -3619,6 +3619,36 @@ else
     skip "P141 видео серий отключено (ZERO_TRAFFIC=0)"
 fi
 
+# =============================================================================
+# P142. r142 — видео серий видно сразу + «Поиск» открывает инлайн + аватар бота.
+#      Починка: фото-превью больше не затирает прикреплённое видео;
+#      кнопка «Поиск» подставляет @anime в поле ввода (инлайн в этом же чате);
+#      у бота аватарка Эмилии из сборки. Файлы — в mod/edited/r142/.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R142="$SCRIPT_DIR/edited/r142"
+    [ -d "$EDITED_R142" ] || die "P142: нет $EDITED_R142"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+    ; do
+        [ -f "$EDITED_R142/$f" ] || die "P142: нет $EDITED_R142/$f"
+        cp -f "$EDITED_R142/$f" "$TG_DIR/$f" || die "P142: не скопировался $f"
+    done
+    AVA_SRC="$SCRIPT_DIR/kamigram/assets/kamigram_emilia_telegram.png"
+    AVA_DST="$TG_DIR/TMessagesProj/src/main/assets/kamigram_emilia_telegram.png"
+    [ -f "$AVA_SRC" ] || die "P142: нет аватара $AVA_SRC"
+    cp -f "$AVA_SRC" "$AVA_DST" || die "P142: аватар не скопировался"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "превью уже лежит внутри видео" || die "P142: бот без починки видео"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "TL_inlineButtonTypeSwitchInline" || die "P142: бот без инлайн-кнопки"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "ensureAvatar" || die "P142: бот без аватара"
+    has "$KAMI_PKG/KamiGramAnimeStore.java" '"si"' || die "P142: хранилище без инлайн-кнопки"
+    ok "P142 r142: видео серий видно + поиск-инлайн + аватар Эмилии"
+else
+    skip "P142 починка видео отключена (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
