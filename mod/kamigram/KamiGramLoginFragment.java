@@ -92,7 +92,7 @@ public class KamiGramLoginFragment extends BaseFragment {
 
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
-        int status = AndroidUtilities.getStatusBarHeight();
+        int status = AndroidUtilities.getStatusBarHeight(context);
         content.setPadding(AndroidUtilities.dp(24), (status > 0 ? status : AndroidUtilities.dp(24))
                 + AndroidUtilities.dp(28), AndroidUtilities.dp(24), AndroidUtilities.dp(24));
         scroll.addView(content, new ViewGroup.LayoutParams(
