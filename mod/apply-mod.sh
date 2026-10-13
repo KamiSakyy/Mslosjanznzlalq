@@ -3636,9 +3636,9 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
         [ -f "$EDITED_R142/$f" ] || die "P142: нет $EDITED_R142/$f"
         cp -f "$EDITED_R142/$f" "$TG_DIR/$f" || die "P142: не скопировался $f"
     done
-    AVA_SRC="$SCRIPT_DIR/kamigram/assets/kamigram_emilia_telegram.png"
-    AVA_DST="$TG_DIR/TMessagesProj/src/main/assets/kamigram_emilia_telegram.png"
-    [ -f "$AVA_SRC" ] || die "P142: нет аватара $AVA_SRC"
+    AVA_SRC="$TG_DIR/TMessagesProj/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
+    AVA_DST="$TG_DIR/TMessagesProj/src/main/assets/kamigram_bot_avatar.png"
+    [ -f "$AVA_SRC" ] || die "P142: нет иконки приложения $AVA_SRC"
     cp -f "$AVA_SRC" "$AVA_DST" || die "P142: аватар не скопировался"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "превью уже лежит внутри видео" || die "P142: бот без починки видео"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "TL_inlineButtonTypeSwitchInline" || die "P142: бот без инлайн-кнопки"
@@ -3755,6 +3755,36 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     ok "P145 r145: Tsuyu Anime + избранное + постеры + аватар"
 else
     skip "P145 правки r145 отключены (ZERO_TRAFFIC=0)"
+fi
+
+# =============================================================================
+# P146. r146 — иконка приложения у бота, кнопки связанного, вес и скачивание.
+#      Аватар — круглая иконка приложения; связанное — кнопки без текста;
+#      продолжение открывает карточку; у видео реальный вес; серии качаются
+#      в память Telegram; каждая серия — новым сообщением. mod/edited/r146/.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R146="$SCRIPT_DIR/edited/r146"
+    [ -d "$EDITED_R146" ] || die "P146: нет $EDITED_R146"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+    ; do
+        [ -f "$EDITED_R146/$f" ] || die "P146: нет $EDITED_R146/$f"
+        cp -f "$EDITED_R146/$f" "$TG_DIR/$f" || die "P146: не скопировался $f"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "kamigram_bot_avatar" || die "P146: аватар не из иконки"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "downloadEpisode" || die "P146: нет скачивания серий"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "warmSize" || die "P146: нет веса видео"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "old.videoOrd == m.videoOrd" || die "P146: серии не новыми"
+    has "$KAMI_PKG/KamiGramAnimeStore.java" "videoLocal" || die "P146: хранилище без файла"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "downloadToCache" || die "P146: плеер без кэша"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "probeSize" || die "P146: плеер без веса"
+    ok "P146 r146: аватар-иконка + связанное + вес + скачивание"
+else
+    skip "P146 правки r146 отключены (ZERO_TRAFFIC=0)"
 fi
 
 # P110. r95 — статическая проверка символов перед Gradle.
