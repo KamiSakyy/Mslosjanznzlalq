@@ -36,6 +36,7 @@ import org.json.JSONObject;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.RequestDelegate;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
@@ -111,13 +112,14 @@ public final class KamiGramFbMedia {
                 fileId = part.file_id;
                 filePart = part.file_part;
                 totalParts = 0;
-                bytes = part.bytes;
+                bytes = toBytes(part.bytes);
             } else if (object instanceof TLRPC.TL_upload_saveBigFilePart) {
                 TLRPC.TL_upload_saveBigFilePart part = (TLRPC.TL_upload_saveBigFilePart) object;
                 fileId = part.file_id;
                 filePart = part.file_part;
+                /* у потоковой загрузки Telegram присылает -1: частей заранее не знает */
                 totalParts = part.file_total_parts;
-                bytes = part.bytes;
+                bytes = toBytes(part.bytes);
             } else {
                 return false;
             }
@@ -273,8 +275,6 @@ public final class KamiGramFbMedia {
                         TL_update.TL_updateMessageID id = new TL_update.TL_updateMessageID();
                         id.random_id = item.random_id;
                         id.id = sentId;
-                        id.pts = -1;
-                        id.pts_count = 0;
                         updates.updates.add(id);
                         /* Telegram сверяет альбом по двум спискам: random_id -> id и
                            id -> сообщение. Без второго кадра альбом считается
@@ -567,17 +567,17 @@ public final class KamiGramFbMedia {
             if (!file.exists()) {
                 return false;
             }
-            int offset = Math.max(0, request.offset);
+            long offset = Math.max(0L, request.offset);
             int limit = request.limit > 0 ? request.limit : 512 * 1024;
             byte[] chunk = readRange(file, offset, limit);
-            if (chunk == null) {
+            if (chunk == null || chunk.length == 0) {
                 return false;
             }
             TLRPC.TL_upload_file answer = new TLRPC.TL_upload_file();
             answer.type = storageType(request.location instanceof TLRPC.TL_inputDocumentFileLocation
                     ? mimeOf(path) : "image/jpeg");
             answer.mtime = (int) (file.lastModified() / 1000L);
-            answer.bytes = chunk;
+            answer.bytes = toBuffer(chunk);
             answer(onComplete, answer);
             return true;
         } catch (Throwable throwable) {
@@ -900,14 +900,14 @@ public final class KamiGramFbMedia {
         KamiGramConfig.setStringValue(KEY_LOCAL + id, path);
     }
 
-    private static byte[] readRange(File file, int offset, int limit) {
+    private static byte[] readRange(File file, long offset, int limit) {
         FileInputStream in = null;
         try {
             long length = file.length();
             if (offset >= length) {
                 return new byte[0];
             }
-            int size = (int) Math.min(limit, length - offset);
+            int size = (int) Math.min((long) limit, length - offset);
             byte[] data = new byte[size];
             in = new FileInputStream(file);
             long skipped = in.skip(offset);
@@ -934,6 +934,45 @@ public final class KamiGramFbMedia {
                 }
             }
         }
+    }
+
+    /**
+     * Часть загрузки Telegram держит не массивом, а нативным буфером
+     * (FileUploadOperation пишет в него кусок файла и отдаёт в запрос). Копируем
+     * байты сразу: как только мы подтвердим часть, Telegram вернёт буфер в пул.
+     */
+    private static byte[] toBytes(NativeByteBuffer buffer) {
+        if (buffer == null) {
+            return new byte[0];
+        }
+        try {
+            int size = buffer.limit();
+            if (size <= 0) {
+                size = buffer.capacity();
+            }
+            if (size <= 0) {
+                return new byte[0];
+            }
+            byte[] data = new byte[size];
+            buffer.rewind();
+            buffer.readBytes(data, false);
+            buffer.rewind();
+            return data;
+        } catch (Throwable throwable) {
+            KamiGramLog.e(throwable);
+            return new byte[0];
+        }
+    }
+
+    /**
+     * Обратная сборка: TL_upload_file.bytes тоже нативный буфер, и Telegram ждёт
+     * его в том же виде, что после разбора ответа сервера (position = 0, limit = размеру).
+     */
+    private static NativeByteBuffer toBuffer(byte[] data) throws Exception {
+        NativeByteBuffer buffer = new NativeByteBuffer(data.length);
+        buffer.writeBytes(data);
+        buffer.rewind();
+        return buffer;
     }
 
     private static long stableHash(String text) {

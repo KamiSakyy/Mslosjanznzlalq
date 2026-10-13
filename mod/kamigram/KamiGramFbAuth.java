@@ -109,15 +109,15 @@ public final class KamiGramFbAuth {
     private static void submit(final String method, final String email, final String password, final Callback callback) {
         final String mail = email == null ? "" : email.trim();
         if (!mail.contains("@")) {
-            notify(callback, false, "Некорректный адрес почты");
+            report(callback, false, "Некорректный адрес почты");
             return;
         }
         if (password == null || password.length() < 6) {
-            notify(callback, false, "Пароль должен быть не короче 6 символов");
+            report(callback, false, "Пароль должен быть не короче 6 символов");
             return;
         }
         if (!busy.compareAndSet(false, true)) {
-            notify(callback, false, "Подождите, идёт предыдущий запрос");
+            report(callback, false, "Подождите, идёт предыдущий запрос");
             return;
         }
         JSONObject body = new JSONObject();
@@ -139,16 +139,16 @@ public final class KamiGramFbAuth {
                     String refreshToken = json.optString("refreshToken", "");
                     String localId = json.optString("localId", "");
                     if (TextUtils.isEmpty(idToken) || TextUtils.isEmpty(refreshToken)) {
-                        notify(callback, false, "Firebase не выдал токен");
+                        report(callback, false, "Firebase не выдал токен");
                         return;
                     }
                     long expiresIn = json.optLong("expiresIn", 3600L);
                     save(mail, localId, idToken, refreshToken, System.currentTimeMillis() + expiresIn * 1000L);
-                    notify(callback, true, "Аккаунт: " + mail);
+                    report(callback, true, "Аккаунт: " + mail);
                 } catch (FirebaseAuthException e) {
-                    notify(callback, false, e.getMessage());
+                    report(callback, false, e.getMessage());
                 } catch (Throwable e) {
-                    notify(callback, false, "Ошибка сети: " + e.getClass().getSimpleName());
+                    report(callback, false, "Ошибка сети: " + e.getClass().getSimpleName());
                 } finally {
                     busy.set(false);
                 }
@@ -170,7 +170,7 @@ public final class KamiGramFbAuth {
     public static void refreshNow(final Callback callback) {
         final String refreshToken = KamiGramConfig.getStringValue(KEY_REFRESH, "");
         if (TextUtils.isEmpty(refreshToken)) {
-            notify(callback, false, "Нет аккаунта Firebase");
+            report(callback, false, "Нет аккаунта Firebase");
             return;
         }
         if (!busy.compareAndSet(false, true)) {
@@ -188,17 +188,17 @@ public final class KamiGramFbAuth {
                     String newRefresh = json.optString("refresh_token", refreshToken);
                     String userId = json.optString("user_id", KamiGramConfig.getStringValue(KEY_UID, ""));
                     if (TextUtils.isEmpty(idToken)) {
-                        notify(callback, false, "Firebase не обновил токен");
+                        report(callback, false, "Firebase не обновил токен");
                         return;
                     }
                     long expiresIn = json.optLong("expires_in", 3600L);
                     save(KamiGramConfig.getStringValue(KEY_EMAIL, ""), userId, idToken, newRefresh,
                             System.currentTimeMillis() + expiresIn * 1000L);
-                    notify(callback, true, null);
+                    report(callback, true, null);
                 } catch (FirebaseAuthException e) {
-                    notify(callback, false, e.getMessage());
+                    report(callback, false, e.getMessage());
                 } catch (Throwable e) {
-                    notify(callback, false, "Ошибка сети: " + e.getClass().getSimpleName());
+                    report(callback, false, "Ошибка сети: " + e.getClass().getSimpleName());
                 } finally {
                     busy.set(false);
                 }
@@ -238,7 +238,7 @@ public final class KamiGramFbAuth {
         KamiGramConfig.setStringValue(KEY_EXPIRES, String.valueOf(expiresAt));
     }
 
-    private static void notify(Callback callback, boolean ok, String message) {
+    private static void report(Callback callback, boolean ok, String message) {
         if (callback == null) {
             return;
         }
