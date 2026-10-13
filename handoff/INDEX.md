@@ -77,6 +77,7 @@
 | `apk/Sakura-12.10.3-r136.apk` | 36M | `279338ff3d2f0de9...` |
 | `apk/Sakura-12.10.3-r137.apk` | 36M | `44f5c287bcc525a8...` |
 | `apk/Sakura-12.10.3-r148.apk` | 36M | `203a4ff139c6bb08...` |
+| `apk/Sakura-12.10.3-r156.apk` | 36M | `645ac1e5fcc9f6f8...` |
 | `apk/Sakura-KamiGram-12.10.3-mod-r94.apk` | 35M | `b69e72d124d5fa9f...` |
 | `apk/SakuraLine-12.10.3-r118.apk` | 36M | `3d68569e3a564e40...` |
 | `apk/SakuraLine-12.10.3-r119.apk` | 36M | `b035bf6f0d4175d8...` |
@@ -162,6 +163,7 @@
 | `sources/MOD_INFO-12.10.3-r136.txt` | 12K |
 | `sources/MOD_INFO-12.10.3-r137.txt` | 12K |
 | `sources/MOD_INFO-12.10.3-r148.txt` | 12K |
+| `sources/MOD_INFO-12.10.3-r156.txt` | 12K |
 | `sources/MOD_INFO-KamiGram-12.10.3-mod-r94.txt` | 12K |
 | `sources/changes-12.10.3-mod-r100.patch.gz` | 3.7M |
 | `sources/changes-12.10.3-mod-r100.stat.txt` | 0 |
@@ -301,6 +303,8 @@
 | `sources/changes-12.10.3-r137.stat.txt` | 0 |
 | `sources/changes-12.10.3-r148.patch.gz` | 26M |
 | `sources/changes-12.10.3-r148.stat.txt` | 0 |
+| `sources/changes-12.10.3-r156.patch.gz` | 26M |
+| `sources/changes-12.10.3-r156.stat.txt` | 0 |
 | `sources/changes-KamiGram-12.10.3-mod-r94.patch.gz` | 1.4M |
 | `sources/changes-KamiGram-12.10.3-mod-r94.stat.txt` | 0 |
 | `sources/kamigram-mod-src-12.10.3-mod-r100.zip` | 3.8M |
@@ -356,5 +360,6 @@
 | `sources/kamigram-mod-src-12.10.3-r136.zip` | 4.0M |
 | `sources/kamigram-mod-src-12.10.3-r137.zip` | 4.0M |
 | `sources/kamigram-mod-src-12.10.3-r148.zip` | 4.1M |
+| `sources/kamigram-mod-src-12.10.3-r156.zip` | 4.1M |
 
-Обновлено: 2026-10-13 08:51 UTC
+Обновлено: 2026-10-13 12:00 UTC
