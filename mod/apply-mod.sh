@@ -3680,7 +3680,7 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     has "$KAMI_PKG/KamiGramAnimeBot.java" "YANI_SID" || die "P143: бот без большого каталога"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "sendYaniAnime" || die "P143: бот без карточки каталога"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "inlineArticleYani" || die "P143: бот без инлайн-карточки"
-    has "$KAMI_PKG/KamiGramAnimeBot.java" 'BOT_NAME = "Tsuyu Anime"' || die "P143: бот не переименован"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" 'BOT_NAME = "Аниме"' || die "P143: бот не переименован"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "TL_webDocumentNoProxy" || die "P143: инлайн без миниатюр"
     has "$KAMI_PKG/KamiGramAnimePlayer.java" "refererFor" || die "P143: плеер без заголовка источника"
     has "$KAMI_PKG/KamiGramAnimePlayer.java" "streamKind" || die "P143: плеер без типа потока"
