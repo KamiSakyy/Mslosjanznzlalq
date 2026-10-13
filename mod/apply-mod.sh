@@ -3787,6 +3787,32 @@ else
     skip "P146 правки r146 отключены (ZERO_TRAFFIC=0)"
 fi
 
+# P147. r147 — откат просмотра на прошлую версию, аватар-иконка остаётся.
+#      Кнопка скачивания убрана, серии и плеер — как в r145/r144: видео сразу
+#      прикреплено к сообщению, без скачивания и прогрева веса. Аватар бота —
+#      круглая иконка приложения (блок аватара не тронут). mod/edited/r147/.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R147="$SCRIPT_DIR/edited/r147"
+    [ -d "$EDITED_R147" ] || die "P147: нет $EDITED_R147"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+    ; do
+        [ -f "$EDITED_R147/$f" ] || die "P147: нет $EDITED_R147/$f"
+        cp -f "$EDITED_R147/$f" "$TG_DIR/$f" || die "P147: не скопировался $f"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "kamigram_bot_avatar" || die "P147: аватар не из иконки"
+    ! has "$KAMI_PKG/KamiGramAnimeBot.java" "downloadEpisode" || die "P147: скачивание не убрано из бота"
+    ! has "$KAMI_PKG/KamiGramAnimePlayer.java" "downloadEpisode" || die "P147: скачивание не убрано из плеера"
+    ! has "$KAMI_PKG/KamiGramAnimeStore.java" "downloadEpisode" || die "P147: скачивание не убрано из хранилища"
+    ok "P147 r147: прошлый просмотр + аватар-иконка"
+else
+    skip "P147 правки r147 отключены (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
