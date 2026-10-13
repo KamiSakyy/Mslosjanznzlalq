@@ -3680,7 +3680,7 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     has "$KAMI_PKG/KamiGramAnimeBot.java" "YANI_SID" || die "P143: бот без большого каталога"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "sendYaniAnime" || die "P143: бот без карточки каталога"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "inlineArticleYani" || die "P143: бот без инлайн-карточки"
-    has "$KAMI_PKG/KamiGramAnimeBot.java" 'BOT_NAME = "Аниме"' || die "P143: бот не переименован"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" 'BOT_NAME = "Tsuyu Anime"' || die "P143: бот не переименован"
     has "$KAMI_PKG/KamiGramAnimeBot.java" "TL_webDocumentNoProxy" || die "P143: инлайн без миниатюр"
     has "$KAMI_PKG/KamiGramAnimePlayer.java" "refererFor" || die "P143: плеер без заголовка источника"
     has "$KAMI_PKG/KamiGramAnimePlayer.java" "streamKind" || die "P143: плеер без типа потока"
@@ -3724,6 +3724,37 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     ok "P144 r144: правка сообщений + аватар из сборки + потоки как в app"
 else
     skip "P144 правки r144 отключены (ZERO_TRAFFIC=0)"
+fi
+
+# =============================================================================
+# P145. r145 — Tsuyu Anime: избранное с вестями, постеры в поиске, аватар.
+#      Бот переименован; в карточке — «В избранное», новые серии прилетают
+#      в чат; календарь с отсчётом; инлайн показывает постеры; у аватара
+#      принудительное обновление. Файлы — в mod/edited/r145/.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R145="$SCRIPT_DIR/edited/r145"
+    [ -d "$EDITED_R145" ] || die "P145: нет $EDITED_R145"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeStore.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramShikimori.java \
+        TMessagesProj/src/main/java/org/telegram/ui/Cells/ContextLinkCell.java \
+    ; do
+        [ -f "$EDITED_R145/$f" ] || die "P145: нет $EDITED_R145/$f"
+        cp -f "$EDITED_R145/$f" "$TG_DIR/$f" || die "P145: не скопировался $f"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" 'BOT_NAME = "Tsuyu Anime"' || die "P145: бот не переименован"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "u.access_hash = BOT_ID" || die "P145: аватар без обхода"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "toggleFavList" || die "P145: нет избранного"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "sendFavNews" || die "P145: нет вестей"
+    has "$KAMI_PKG/KamiGramAnimeStore.java" "addFav" || die "P145: хранилище без избранного"
+    has "$KAMI_PKG/KamiGramShikimori.java" "millisOf" || die "P145: нет отсчёта календаря"
+    has "$JAVA_ROOT/org/telegram/ui/Cells/ContextLinkCell.java" "TLRPC.WebDocument webDocument" || die "P145: нет постеров в поиске"
+    ok "P145 r145: Tsuyu Anime + избранное + постеры + аватар"
+else
+    skip "P145 правки r145 отключены (ZERO_TRAFFIC=0)"
 fi
 
 # P110. r95 — статическая проверка символов перед Gradle.
