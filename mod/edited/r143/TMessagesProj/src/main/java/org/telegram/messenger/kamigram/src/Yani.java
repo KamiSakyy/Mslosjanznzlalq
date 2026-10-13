@@ -102,9 +102,9 @@ public final class Yani {
                 List<JSONObject> fresh = videos(J.intOf(data, "anime_id"));
                 videos = new JSONArray();
                 for (JSONObject v : fresh) videos.put(v);
-                data.put("videos", videos);
+                J.put(data, "videos", videos);
             } catch (Exception ignored) {
-                data.put("videos", new JSONArray());
+                J.put(data, "videos", new JSONArray());
             }
         }
         return data;
