@@ -43,7 +43,8 @@
 #     KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD — для своей подписи   [пусто]
 #     FIREBASE_RTDB        1 = транспорт сообщений через Firebase Realtime DB  [1]
 #     MTPROTO_KILL         1 = резать MTProto целиком (кроме входа)            [1]
-#     FIREBASE_ALLOW_AUTH  1 = вход/конфиг Telegram разрешены                  [1]
+#     FIREBASE_ALLOW_AUTH  1 = вход/конфиг Telegram разрешены (r141: вход по
+#                            почте и паролю, номер телефона не нужен)         [0]
 #     FIREBASE_DB_URL      адрес Realtime Database (пусто = зашит в коде)
 #     FIREBASE_API_KEY     api-ключ приложения Firebase (анонимный вход)
 #     FIREBASE_PROJECT_ID / FIREBASE_APP_ID / FIREBASE_SENDER_ID
@@ -58,7 +59,7 @@ set -Eeuo pipefail
 #         (см. kamigram/apply_r66_patches.py, секция P98 ниже)
 TG_DIR=${TG_DIR:-telegram-src}
 APP_NAME=${APP_NAME:-Sakura}
-APP_PACKAGE=${APP_PACKAGE:-com.kami.gram}
+APP_PACKAGE=${APP_PACKAGE:-com.saku.tg}
 APP_VERSION_SUFFIX=${APP_VERSION_SUFFIX-}   # r106: пусто — версия без слова «mod»
 ABIS=${ABIS:-arm64-v8a}
 BRAND_STRINGS=${BRAND_STRINGS:-1}
@@ -88,7 +89,7 @@ BUILD_LEAN=${BUILD_LEAN:-1}               # без debug-инфо в native, hea
 # сообщений. Пустые значения — конфиг зашит в KamiGramFirebase.java.
 FIREBASE_RTDB=${FIREBASE_RTDB:-1}             # 1 = сообщения ходят через Firebase Realtime
 MTPROTO_KILL=${MTPROTO_KILL:-1}               # 1 = резать MTProto (кроме входа в аккаунт)
-FIREBASE_ALLOW_AUTH=${FIREBASE_ALLOW_AUTH:-1} # 1 = вход/конфиг через Telegram разрешены
+FIREBASE_ALLOW_AUTH=${FIREBASE_ALLOW_AUTH:-0} # 0 = вход только почта+пароль, серверы Telegram не нужны
 FIREBASE_DB_URL=${FIREBASE_DB_URL:-}
 FIREBASE_API_KEY=${FIREBASE_API_KEY:-}
 FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-}
@@ -2084,6 +2085,8 @@ FIREBASE_DATABASE_URL=${FIREBASE_DB_URL:-https://meow-874ce-default-rtdb.europe-
 FIREBASE_TRANSPORT=Realtime Database REST + SSE (без Firebase SDK и google-services.json)
 FIREBASE_AUTH=Email/Password (Firebase Authentication REST; анонимного входа нет)
 FIREBASE_MEDIA=photo/video/voice/file -> base64 кусками в RTDB (Firebase Storage ЗАПРЕЩЁН и не используется)
+FIREBASE_LOGIN=полноэкранный вход «почта + пароль» вместо номера телефона (LaunchActivity.getClientNotActivatedFragment)
+FIREBASE_PHONE=номер телефона Telegram НЕ запрашивается; локальный профиль создаётся сам (UserConfig.setCurrentUser)
 FIREBASE_GROUPS=создание групп и каналов намеренно не добавлено
 DESIGN_VERSION=Sakura (stock Telegram themes only; no custom attheme or forced recolor)
 MOD_GHOST_MODE=$GHOST_MODE
@@ -3500,6 +3503,17 @@ fi
 #       Telegram. Вход в аккаунт остаётся на Telegram (FIREBASE_ALLOW_AUTH=1):
 #       без сессии клиент не существует.
 #
+#       r141 (вход БЕЗ номера телефона):
+#         * при запуске вместо экрана «Ваш номер телефона» показывается
+#           KamiGramLoginFragment - полноэкранная почта + пароль в цветах темы
+#           Telegram (подмена в LaunchActivity.getClientNotActivatedFragment);
+#         * одно нажатие «ПРОДОЛЖИТЬ»: signInWithPassword, а если почты нет -
+#           сразу signUp (отдельного экрана регистрации нет);
+#         * после входа локальный профиль Telegram создаётся сам
+#           (KamiGramFirebase.createLocalAccount: setCurrentUser + putUser),
+#           поэтому сессия Telegram и номер телефона не нужны вовсе;
+#         * FIREBASE_ALLOW_AUTH по умолчанию 0 - auth.* к серверам Telegram не уходит.
+#
 #       r140+ (аутентификация и медиа):
 #         * аккаунт базы — ПОЧТА И ПАРОЛЬ (Firebase Authentication, REST
 #           accounts:signUp / accounts:signInWithPassword); анонимного входа нет;
@@ -3558,6 +3572,18 @@ if [ "$FIREBASE_RTDB" = "1" ]; then
         || die "P140: реалтайм не привязан к аккаунту Firebase"
     has "$KAMI_PKG/KamiGramCenter.java" "Аккаунт Firebase" \
         || die "P140: в центре Sakura нет входа в аккаунт Firebase"
+    has "$JAVA_ROOT/org/telegram/ui/LaunchActivity.java" "KamiGramLoginFragment.forAccount(currentAccount)" \
+        || die "P140: экран входа по почте не подменил номер телефона"
+    has "$KAMI_PKG/KamiGramLoginFragment.java" "KamiGramFbAuth.signInOrSignUp" \
+        || die "P140: экран входа не умеет входить одним нажатием"
+    has "$KAMI_PKG/KamiGramLoginFragment.java" "MainTabsActivity" \
+        || die "P140: после входа не открывается список чатов"
+    has "$KAMI_PKG/KamiGramFirebase.java" "createLocalAccount" \
+        || die "P140: локальный профиль без номера телефона не создаётся"
+    has "$KAMI_PKG/KamiGramFirebase.java" "setCurrentUser" \
+        || die "P140: локальный профиль не активирует клиент"
+    grep -q "allowAuth()" "$KAMI_PKG/KamiGramFbTransport.java" \
+        || die "P140: в транспорте пропала проверка входа через Telegram"
     if grep -q "storage.googleapis.com\|FirebaseStorage" "$KAMI_PKG"/KamiGramFb*.java "$KAMI_PKG"/KamiGramFirebase.java; then
         die "P140: найден Firebase Storage — разрешён только RTDB (медиа base64)"
     fi
@@ -3569,9 +3595,14 @@ if [ "$FIREBASE_RTDB" = "1" ]; then
 import io, sys
 path = sys.argv[1]
 src = io.open(path, encoding='utf-8').read()
-old = """        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_KILL_MTPROTO.equals(key)
-            || KEY_FIREBASE_ALLOW_AUTH.equals(key)) {"""
-new = """        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_ALLOW_AUTH.equals(key)) {"""
+old = """        /* KAMIGRAM_FIREBASE_ALLOW_AUTH_DEFAULT */
+        if (KEY_FIREBASE_ALLOW_AUTH.equals(key)) {
+            return false;
+        }"""
+new = """        /* KAMIGRAM_FIREBASE_ALLOW_AUTH_DEFAULT */
+        if (KEY_FIREBASE_ALLOW_AUTH.equals(key)) {
+            return true;
+        }"""
 if old not in src:
     sys.stderr.write('P140: якорь дефолта Firebase не найден\n')
     sys.exit(1)
@@ -3580,9 +3611,9 @@ PY
         warn "P140: MTProto НЕ режется (MTPROTO_KILL=0) — Firebase дублирует переписку"
     fi
     if [ "$FIREBASE_ALLOW_AUTH" != "1" ]; then
-        warn "P140: вход через серверы Telegram запрещён — без сессии аккаунта не будет"
+        warn "P140: вход через серверы Telegram разрешён (FIREBASE_ALLOW_AUTH=1) — экран с номером телефона вернётся"
     fi
-    ok "P140 r140: FIREBASE REALTIME вместо MTProto — отправка/приём, «печатает», «прочитано», «в сети», фото/видео/файлы base64 через нашу базу; аккаунт — почта и пароль (MTProto режется: $MTPROTO_KILL, вход в Telegram разрешён: $FIREBASE_ALLOW_AUTH)"
+    ok "P140 r141: FIREBASE REALTIME вместо MTProto — отправка/приём, «печатает», «прочитано», «в сети», фото/видео/файлы base64 через нашу базу; ВХОД — полноэкранная почта и пароль вместо номера телефона, локальный профиль создаётся сам (MTProto режется: $MTPROTO_KILL, вход через Telegram: $FIREBASE_ALLOW_AUTH)"
 else
     skip "P140 Firebase Realtime отключён (FIREBASE_RTDB=0): сообщения идут через серверы Telegram"
 fi

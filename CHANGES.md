@@ -1,3 +1,52 @@
+# r141 — вход как в Telegram, но ПОЧТА + ПАРОЛЬ: номер телефона не запрашивается; пакет com.saku.tg
+
+> Класс `KamiGramLoginFragment`, метод `KamiGramFirebase.createLocalAccount()`,
+> `KamiGramFbAuth.signInOrSignUp()`, подмена в
+> `LaunchActivity.getClientNotActivatedFragment()`, патчер
+> `mod/kamigram/apply_firebase_rtdb.py`, проверка `tools/check_firebase_rtdb.py`.
+
+## Что сделано
+
+- **Вход больше НЕ в настройках, а там, где он и должен быть — при запуске.**
+  Вместо родного экрана «Ваш номер телефона» (`IntroActivity`/`LoginActivity`)
+  открывается полноэкранный `KamiGramLoginFragment`: заголовок, подзаголовок,
+  поле «Почта», поле «Пароль», синяя кнопка «ПРОДОЛЖИТЬ». Цвета, размеры текста и
+  композиция — из темы самого Telegram (`Theme.key_windowBackgroundWhite*`,
+  `key_windowBackgroundWhiteBlueButton`, `key_windowBackgroundWhiteInputField`),
+  отдельного дизайна нет. Пункт в центре Sakura остался только для смены аккаунта
+  и выхода.
+- **Одна кнопка вместо двух экранов.** Нажатие «ПРОДОЛЖИТЬ» вызывает
+  `accounts:signInWithPassword`; если база отвечает `EMAIL_NOT_FOUND` — этим же
+  нажатием выполняется `accounts:signUp`. То есть регистрация и вход — одно
+  действие, как «ввёл номер → дальше» в Telegram. Ошибки Firebase переводятся на
+  русский (`WEAK_PASSWORD`, `INVALID_LOGIN_CREDENTIALS`, `OPERATION_NOT_ALLOWED`…).
+- **Номер телефона Telegram не нужен вообще.** `FIREBASE_ALLOW_AUTH` по умолчанию
+  **0**: `KamiGramFbTransport.allowed()` проверяет `allowAuth()` ДО
+  `isClientActivated()`, поэтому `auth.*` и всё остальное к серверам Telegram не
+  уходит даже до появления профиля.
+- **Локальный профиль создаётся сам** (`KamiGramFirebase.createLocalAccount()`):
+  `TLRPC.TL_user` с id из uid Firebase (стабильный между переустановками), имя из
+  части почты до «@», `phone = ""`, `TL_userProfilePhotoEmpty`,
+  `TL_userStatusOffline`; затем `MessagesController.cleanup()` →
+  `ConnectionsManager.setUserId()` → `UserConfig.clearConfig()` →
+  `setCurrentUser()` → `saveConfig(true)` → `MessagesStorage.cleanup(true)` →
+  `putUsersAndChats()` → `putUser()` → `NotificationCenter.mainUserInfoChanged`.
+  Это рецепт родного `LoginActivity.onAuthSuccess()` без сетевых вызовов: Telegram
+  считает клиент активированным по `currentUser != null`, дальше всё штатно.
+- **Переход к чатам как после обычного входа:**
+  `presentFragment(new MainTabsActivity().prepareDialogsActivity(args), true)` —
+  тот же вызов, которым `LoginActivity.needFinishActivity()` открывает список
+  диалогов.
+- **Пакет приложения изменён на `com.saku.tg`** (было `com.kami.gram`): дефолт
+  `APP_PACKAGE` в `mod/apply-mod.sh`, `inputs.app_package` и `env.APP_PACKAGE` в
+  workflow. Это новая установка рядом со старой, данные не переносятся.
+- **Проверки:** патчер валит сборку, если экран входа не подменил номер телефона
+  (`KamiGramLoginFragment.forAccount(currentAccount)` в `LaunchActivity`), если нет
+  `signInOrSignUp`, `createLocalAccount`/`setCurrentUser`, или если `allowAuth()`
+  в транспорте стоит после `isClientActivated()`. `tools/check_firebase_rtdb.py`
+  прогоняет патчер на настоящих исходниках дважды (идемпотентность) и печатает
+  `FIREBASE-CHECK: OK` — теперь 9 классов.
+
 # r140.1 — аккаунт Firebase: почта и пароль; медиа base64 через RTDB (без Storage)
 
 > Классы `KamiGramFbAuth` / `KamiGramFbLogin` / `KamiGramFbMedia`, патчер

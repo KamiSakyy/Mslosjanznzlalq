@@ -352,6 +352,97 @@ public final class KamiGramFirebase {
         }
     }
 
+    /**
+     * Локальный профиль Telegram БЕЗ НОМЕРА ТЕЛЕФОНА.
+     *
+     * Вход теперь по почте и паролю, поэтому сессии Telegram у клиента нет и не
+     * будет. Telegram считает аккаунт активированным по одному признаку:
+     * UserConfig.isClientActivated() == (currentUser != null). Значит достаточно
+     * подставить собственного пользователя - и приложение живёт дальше как
+     * обычно: список чатов, база сообщений, уведомления, дизайн. Переписка при
+     * этом ходит в Firebase Realtime.
+     *
+     * Рецепт - тот же, которым пользуется родной LoginActivity.onAuthSuccess()
+     * (cleanup -> setUserId -> clearConfig -> setCurrentUser -> saveConfig ->
+     * putUsersAndChats -> putUser), но без единого сетевого вызова к серверам
+     * Telegram: id, имя и access_hash вычисляются из аккаунта Firebase.
+     */
+    public static void createLocalAccount(int account, String email) {
+        try {
+            UserConfig config = UserConfig.getInstance(account);
+            if (config.isClientActivated()) {
+                return;
+            }
+            String seed = KamiGramFbAuth.uid();
+            if (TextUtils.isEmpty(seed)) {
+                seed = email == null ? "" : email;
+            }
+            long userId = localUserId(seed);
+            if (userId == 0L) {
+                return;
+            }
+            org.telegram.tgnet.TLRPC.TL_user user = new org.telegram.tgnet.TLRPC.TL_user();
+            user.id = userId;
+            user.access_hash = localUserId(seed + "#hash");
+            user.first_name = nameFromEmail(email);
+            user.last_name = "";
+            user.username = "";
+            user.phone = "";
+            user.photo = new org.telegram.tgnet.TLRPC.TL_userProfilePhotoEmpty();
+            user.status = new org.telegram.tgnet.TLRPC.TL_userStatusOffline();
+            user.status.expires = (int) (System.currentTimeMillis() / 1000L);
+            user.flags = 0;
+
+            MessagesController controller = MessagesController.getInstance(account);
+            controller.cleanup();
+            org.telegram.tgnet.ConnectionsManager.getInstance(account).setUserId(userId);
+            config.clearConfig();
+            controller.cleanup();
+            config.setCurrentUser(user);
+            config.saveConfig(true);
+            org.telegram.messenger.MessagesStorage storage =
+                org.telegram.messenger.MessagesStorage.getInstance(account);
+            storage.cleanup(true);
+            java.util.ArrayList<org.telegram.tgnet.TLRPC.User> users = new java.util.ArrayList<>();
+            users.add(user);
+            storage.putUsersAndChats(users, null, true, true);
+            controller.putUser(user, false);
+            org.telegram.messenger.NotificationCenter.getInstance(account)
+                .postNotificationName(org.telegram.messenger.NotificationCenter.mainUserInfoChanged);
+            log("локальный профиль создан без номера телефона: id " + userId + ", почта " + email);
+        } catch (Throwable throwable) {
+            KamiGramLog.e(throwable);
+        }
+    }
+
+    /** Стабильный положительный id локального пользователя из uid Firebase. */
+    private static long localUserId(String seed) {
+        long hash = 1125899906842597L;
+        if (seed != null) {
+            for (int i = 0; i < seed.length(); i++) {
+                hash = 31 * hash + seed.charAt(i);
+            }
+        }
+        if (hash < 0) {
+            hash = -hash;
+        }
+        return 1000000000L + (hash % 999000000000L);
+    }
+
+    /** Имя из почты: часть до «@», с большой буквы. */
+    private static String nameFromEmail(String email) {
+        if (TextUtils.isEmpty(email)) {
+            return "Sakura";
+        }
+        int at = email.indexOf('@');
+        String name = at > 0 ? email.substring(0, at) : email;
+        name = name.replace('.', ' ').replace('_', ' ').replace('-', ' ').trim();
+        if (name.length() == 0) {
+            return "Sakura";
+        }
+        return Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
     /** Профиль в базе: имя и юзернейм берутся из локального аккаунта Telegram. */
     public static void publishProfile(int account) {
         try {
@@ -367,6 +458,9 @@ public final class KamiGramFirebase {
             object.put("n", TextUtils.isEmpty(user.first_name) ? "" : user.first_name);
             object.put("l", TextUtils.isEmpty(user.last_name) ? "" : user.last_name);
             object.put("u", TextUtils.isEmpty(user.username) ? "" : user.username);
+            /* r141: почта аккаунта Firebase - по ней собеседники находят друг друга,
+               номеров телефонов в базе нет и не будет */
+            object.put("e", KamiGramFbAuth.email());
             object.put("t", System.currentTimeMillis() / 1000L);
             object.put("v", PROTOCOL);
             if (KamiGramRtdb.putBlocking(profilePath(account), object.toString())) {
@@ -430,10 +524,13 @@ public final class KamiGramFirebase {
             if (!enabled()) {
                 return;
             }
-            init(currentAccount);
             if (!KamiGramFbAuth.signedIn()) {
-                KamiGramFbLogin.showOnceIfNeeded(org.telegram.messenger.ApplicationLoader.applicationContext);
+                /* входа по почте и паролю ещё нет: реалтайм не поднимаем, экран
+                   входа покажет LaunchActivity вместо номера телефона */
+                return;
             }
+            createLocalAccount(currentAccount, KamiGramFbAuth.email());
+            init(currentAccount);
         } catch (Throwable throwable) {
             KamiGramLog.e(throwable);
         }

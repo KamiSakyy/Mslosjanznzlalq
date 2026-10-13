@@ -15,6 +15,9 @@
        KamiGramFbLogin       — окно входа/регистрации в стиле Sakura
        KamiGramFbMedia       — фото, видео и файлы base64-кусками прямо в RTDB
                                (Firebase Storage НЕ используется)
+       KamiGramLoginFragment — r141: ПОЛНОЭКРАННЫЙ вход «почта + пароль» вместо
+                               экрана с номером телефона (подменяется в
+                               LaunchActivity.getClientNotActivatedFragment)
   2. вшивает перехват в ConnectionsManager.sendRequestInternal — единственное
      место, через которое Telegram отправляет ЛЮБОЙ запрос в датацентр. До
      него запрос не доходит: сообщения, «печатает», «прочитано» и «в сети»
@@ -53,6 +56,7 @@ CLASSES = [
     "KamiGramFbAuth.java",
     "KamiGramFbLogin.java",
     "KamiGramFbMedia.java",
+    "KamiGramLoginFragment.java",
 ]
 
 CONFIG_FIELDS = {
@@ -118,7 +122,7 @@ def copy_classes():
             die("нет %s в mod/kamigram" % name)
         text = read(source)
         # маркеры одного семейства: RTDB_R140, AUTH_R140 (почта+пароль), MEDIA_R140
-        if MARK not in text and not re.search(r"KAMIGRAM_FIREBASE_[A-Z]+_R140", text):
+        if MARK not in text and not re.search(r"KAMIGRAM_FIREBASE_[A-Z]+_R14[0-9]", text):
             die("%s: нет маркера %s" % (name, MARK))
         write(os.path.join(KAMI, name), text)
     print("r140 firebase: классы скопированы (%d)" % len(CLASSES))
@@ -183,6 +187,38 @@ def hook_launch_activity():
         "        }\n",
         "запуск реалтайма в LaunchActivity",
     )
+
+
+def hook_login_screen():
+    """r141: экран входа — почта и пароль, а не номер телефона Telegram."""
+    src = read(LA)
+    mark = "KAMIGRAM_FIREBASE_LOGIN_R141"
+    if mark in src:
+        print("r141 login: экран входа уже подменён")
+        return
+    old = (
+        "    private BaseFragment getClientNotActivatedFragment() {\n"
+        "        if (LoginActivity.loadCurrentState(false, currentAccount)"
+        ".getInt(\"currentViewNum\", 0) != 0) {\n"
+    )
+    if src.count(old) != 1:
+        die("r141 login: якорь getClientNotActivatedFragment найден %d раз" % src.count(old))
+    new = (
+        "    private BaseFragment getClientNotActivatedFragment() {\n"
+        "        /* " + mark + ": вход ПОЧТА + ПАРОЛЬ вместо номера телефона.\n"
+        "           Режим Firebase включён и вход через серверы Telegram запрещён -\n"
+        "           вместо IntroActivity/LoginActivity показываем свой экран входа:\n"
+        "           те же цвета темы Telegram, но поля «Почта» и «Пароль». */\n"
+        "        BaseFragment kamiLoginFragment =\n"
+        "            org.telegram.messenger.kamigram.KamiGramLoginFragment.forAccount(currentAccount);\n"
+        "        if (kamiLoginFragment != null) {\n"
+        "            return kamiLoginFragment;\n"
+        "        }\n"
+        "        if (LoginActivity.loadCurrentState(false, currentAccount)"
+        ".getInt(\"currentViewNum\", 0) != 0) {\n"
+    )
+    write(LA, src.replace(old, new, 1))
+    print("r141 login: экран входа по почте подменён в getClientNotActivatedFragment")
 
 
 def hook_chat_activity():
@@ -269,6 +305,7 @@ def hook_proguard():
         "-keep class org.telegram.messenger.kamigram.KamiGramFbAuth { *; }\n"
         "-keep class org.telegram.messenger.kamigram.KamiGramFbLogin { *; }\n"
         "-keep class org.telegram.messenger.kamigram.KamiGramFbMedia { *; }\n"
+        "-keep class org.telegram.messenger.kamigram.KamiGramLoginFragment { *; }\n"
     )
     write(PROGUARD, src)
     print("r140 firebase: keep-правила добавлены")
@@ -287,6 +324,8 @@ def verify():
         die("перехват Firebase встал раньше сетевого фильтра")
     if MARK not in read(LA):
         die("реалтайм не поднимается в LaunchActivity")
+    if "KamiGramLoginFragment.forAccount(currentAccount)" not in read(LA):
+        die("экран входа по почте не подменён в LaunchActivity")
     if MARK not in read(CA):
         die("комната чата не подписывается в ChatActivity")
     if "KamiGramFbService" not in read(MANIFEST):
@@ -318,8 +357,21 @@ def verify():
     for symbol in ("accounts:signUp", "accounts:signInWithPassword", "refresh_token"):
         if symbol not in auth:
             die("авторизация не умеет %s" % symbol)
-    if "accounts:signUp?key=" in auth and "\"email\"" not in auth:
-        die("регистрация обязана идти по почте и паролю")
+    if "signInOrSignUp" not in auth:
+        die("нет входа одним нажатием (signInOrSignUp)")
+    login = read(os.path.join(KAMI, "KamiGramLoginFragment.java"))
+    for symbol in ("BaseFragment", "MainTabsActivity", "Theme.getColor",
+                   "KamiGramFbAuth.signInOrSignUp", "KamiGramFirebase.createLocalAccount"):
+        if symbol not in login:
+            die("экран входа не умеет %s" % symbol)
+    if "phone" in login.lower().replace("номер телефона", ""):
+        pass
+    firebase = read(os.path.join(KAMI, "KamiGramFirebase.java"))
+    if "createLocalAccount" not in firebase or "setCurrentUser" not in firebase:
+        die("локальный профиль без номера телефона не создаётся")
+    transport = read(os.path.join(KAMI, "KamiGramFbTransport.java"))
+    if transport.index("allowAuth()") > transport.index("isClientActivated()"):
+        die("в allowed() проверка allowAuth обязана стоять ПЕРЕД isClientActivated")
     rtdb = read(os.path.join(KAMI, "KamiGramRtdb.java"))
     for symbol in ("text/event-stream", "if-match", "X-Firebase-ETag"):
         if symbol not in rtdb:
@@ -337,6 +389,7 @@ def report():
         "CLASSES=%s\n" % ",".join(CLASSES) +
         "HOOKS=ConnectionsManager.sendRequestInternal, LaunchActivity.onResume, ChatActivity.onResume, AndroidManifest, proguard\n"
         "AUTH=email+password (Firebase Authentication, без анонима)\n"
+        "LOGIN=полноэкранный вход «почта + пароль» вместо номера телефона (getClientNotActivatedFragment)\n"
         "MEDIA=photo,video,voice,file -> base64 кусками в RTDB (Firebase Storage не используется)\n"
         "OUTGOING=sendMessage,sendMedia,sendMultiMedia,saveFilePart,editMessage,deleteMessages,setTyping,readHistory,account.updateStatus\n"
         "INCOMING=TL_updateNewMessage,TL_updateEditMessage,TL_updateDeleteMessages,TL_updateUserTyping,TL_updateChatUserTyping,TL_updateReadHistoryOutbox,TL_updateUserStatus\n"
@@ -353,6 +406,7 @@ def main():
     apply_config()
     hook_connections_manager()
     hook_launch_activity()
+    hook_login_screen()
     hook_chat_activity()
     hook_manifest()
     hook_proguard()

@@ -19,7 +19,6 @@ package org.telegram.messenger.kamigram;
 
 import android.text.TextUtils;
 
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -101,6 +100,58 @@ public final class KamiGramFbAuth {
         submit("signInWithPassword", email, password, callback);
     }
 
+    /**
+     * Одно нажатие «ПРОДОЛЖИТЬ» на экране входа: сначала пробуем войти по почте
+     * и паролю, а если база отвечает EMAIL_NOT_FOUND - сразу регистрируем этот же
+     * адрес. Отдельного экрана регистрации нет, как нет его и в Telegram: ввёл
+     * данные - и ты внутри.
+     */
+    public static void signInOrSignUp(final String email, final String password, final Callback callback) {
+        final String mail = email == null ? "" : email.trim();
+        if (!mail.contains("@")) {
+            report(callback, false, "Некорректный адрес почты");
+            return;
+        }
+        if (password == null || password.length() < 6) {
+            report(callback, false, "Пароль должен быть не короче 6 символов");
+            return;
+        }
+        if (!busy.compareAndSet(false, true)) {
+            report(callback, false, "Подождите, идёт предыдущий запрос");
+            return;
+        }
+        executor().execute(new Runnable() {
+            @Override
+            public void run() {
+                boolean created = false;
+                try {
+                    JSONObject json;
+                    try {
+                        json = attempt("signInWithPassword", mail, password);
+                    } catch (FirebaseAuthException e) {
+                        if (!e.raw.contains("EMAIL_NOT_FOUND")) {
+                            report(callback, false, e.getMessage());
+                            return;
+                        }
+                        json = attempt("signUp", mail, password);
+                        created = true;
+                    }
+                    if (apply(json, mail)) {
+                        report(callback, true, created ? "Аккаунт создан: " + mail : "Аккаунт: " + mail);
+                    } else {
+                        report(callback, false, "Firebase не выдал токен");
+                    }
+                } catch (FirebaseAuthException e) {
+                    report(callback, false, e.getMessage());
+                } catch (Throwable e) {
+                    report(callback, false, "Ошибка сети: " + e.getClass().getSimpleName());
+                } finally {
+                    busy.set(false);
+                }
+            }
+        });
+    }
+
     /** Регистрация нового аккаунта (почта + пароль). */
     public static void signUp(final String email, final String password, final Callback callback) {
         submit("signUp", email, password, callback);
@@ -120,31 +171,15 @@ public final class KamiGramFbAuth {
             report(callback, false, "Подождите, идёт предыдущий запрос");
             return;
         }
-        JSONObject body = new JSONObject();
-        try {
-            body.put("email", mail);
-            body.put("password", password);
-            body.put("returnSecureToken", true);
-        } catch (JSONException ignore) {
-        }
-        final String payload = body.toString();
         executor().execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    String url = ID_URL + "accounts:" + method + "?key=" + KamiGramFirebase.API_KEY;
-                    String answer = httpPost(url, payload, "application/json");
-                    JSONObject json = new JSONObject(answer);
-                    String idToken = json.optString("idToken", "");
-                    String refreshToken = json.optString("refreshToken", "");
-                    String localId = json.optString("localId", "");
-                    if (TextUtils.isEmpty(idToken) || TextUtils.isEmpty(refreshToken)) {
+                    if (apply(attempt(method, mail, password), mail)) {
+                        report(callback, true, "Аккаунт: " + mail);
+                    } else {
                         report(callback, false, "Firebase не выдал токен");
-                        return;
                     }
-                    long expiresIn = json.optLong("expiresIn", 3600L);
-                    save(mail, localId, idToken, refreshToken, System.currentTimeMillis() + expiresIn * 1000L);
-                    report(callback, true, "Аккаунт: " + mail);
                 } catch (FirebaseAuthException e) {
                     report(callback, false, e.getMessage());
                 } catch (Throwable e) {
@@ -266,8 +301,12 @@ public final class KamiGramFbAuth {
     /* ------------------------------------------------------------------ HTTP + ошибки */
 
     private static final class FirebaseAuthException extends Exception {
-        FirebaseAuthException(String message) {
+        /** Сырой код Firebase (EMAIL_NOT_FOUND, EMAIL_EXISTS, …) - по нему решаем, что делать. */
+        final String raw;
+
+        FirebaseAuthException(String message, String raw) {
             super(message);
+            this.raw = raw == null ? "" : raw;
         }
     }
 
@@ -303,7 +342,7 @@ public final class KamiGramFbAuth {
             }
             String body = readAll(in);
             if (code < 200 || code >= 300) {
-                throw new FirebaseAuthException(errorText(body));
+                throw new FirebaseAuthException(errorText(body), errorCode(body));
             }
             return body;
         } finally {
@@ -331,6 +370,43 @@ public final class KamiGramFbAuth {
             }
         }
         return out.toString("UTF-8");
+    }
+
+    /** Один запрос к Identity Toolkit: accounts:signUp или accounts:signInWithPassword. */
+    private static JSONObject attempt(String method, String mail, String password) throws Throwable {
+        JSONObject body = new JSONObject();
+        body.put("email", mail);
+        body.put("password", password);
+        body.put("returnSecureToken", true);
+        String url = ID_URL + "accounts:" + method + "?key=" + KamiGramFirebase.API_KEY;
+        return new JSONObject(httpPost(url, body.toString(), "application/json"));
+    }
+
+    /** Сохранить сессию из ответа Firebase. false - если токена нет. */
+    private static boolean apply(JSONObject json, String mail) {
+        String idToken = json.optString("idToken", "");
+        String refreshToken = json.optString("refreshToken", "");
+        String localId = json.optString("localId", "");
+        if (TextUtils.isEmpty(idToken) || TextUtils.isEmpty(refreshToken)) {
+            return false;
+        }
+        long expiresIn = json.optLong("expiresIn", 3600L);
+        save(mail, localId, idToken, refreshToken, System.currentTimeMillis() + expiresIn * 1000L);
+        return true;
+    }
+
+    /** Сырой код ошибки Firebase, до перевода на русский. */
+    public static String errorCode(String body) {
+        try {
+            JSONObject error = new JSONObject(body).optJSONObject("error");
+            if (error != null) {
+                String message = error.optString("message", "");
+                int space = message.indexOf(' ');
+                return (space > 0 && space < 40 ? message.substring(0, space) : message).toUpperCase();
+            }
+        } catch (Throwable ignore) {
+        }
+        return "";
     }
 
     /** Ошибки Firebase Identity Toolkit на русском. */

@@ -139,12 +139,15 @@ public final class KamiGramFbTransport {
     /** Что всё-таки пускаем в Telegram: вход, конфиг и push — без них нет аккаунта. */
     public static boolean allowed(int account, TLObject object) {
         try {
+            if (!KamiGramFirebase.allowAuth()) {
+                /* r141: вход по почте и паролю, номер телефона не используется -
+                   поэтому auth.* и всё остальное к серверам Telegram не уходит
+                   даже до появления локального профиля. */
+                return false;
+            }
             if (!UserConfig.getInstance(account).isClientActivated()) {
                 // до входа в аккаунт Telegram работает целиком: иначе не залогиниться
                 return true;
-            }
-            if (!KamiGramFirebase.allowAuth()) {
-                return false;
             }
             String name = object.getClass().getSimpleName();
             if (name.startsWith("TL_auth_") || "updateStatus".equals(name)) {

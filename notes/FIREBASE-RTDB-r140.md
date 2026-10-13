@@ -80,6 +80,47 @@ rooms/{room}/members/{uid}= { u: userId, t: sec }
 * Форматирование текста (жирный, курсив, ссылки, код, цитаты) переживает
   перелёт: сущности Telegram раскладываются в компактный JSON в поле `e`.
 
+## Вход: почта и пароль вместо номера телефона (r141)
+
+**Номер телефона Telegram не запрашивается нигде.** Экран входа подменяется в
+единственном месте, где Telegram решает, что показать неактивированному клиенту:
+
+```java
+// LaunchActivity.getClientNotActivatedFragment()
+BaseFragment kamiLoginFragment =
+    org.telegram.messenger.kamigram.KamiGramLoginFragment.forAccount(currentAccount);
+if (kamiLoginFragment != null) {
+    return kamiLoginFragment;      // вместо IntroActivity / LoginActivity
+}
+```
+
+`forAccount()` возвращает фрагмент, когда режим Firebase включён и
+`FIREBASE_ALLOW_AUTH=0` (по умолчанию). Экран построен на цветах активной темы
+Telegram (`Theme.key_windowBackgroundWhite*`, синяя кнопка
+`key_windowBackgroundWhiteBlueButton`), заголовок/подзаголовок/поля/кнопка — та
+же композиция, что на родном «Ваш номер телефона», только поля «Почта» и
+«Пароль».
+
+Одна кнопка «ПРОДОЛЖИТЬ»:
+1. `accounts:signInWithPassword` — если аккаунт уже есть;
+2. если база ответила `EMAIL_NOT_FOUND` — сразу `accounts:signUp` этим же
+   нажатием, отдельного экрана регистрации нет;
+3. `KamiGramFirebase.createLocalAccount()` создаёт **локальный профиль Telegram**:
+   `TLRPC.TL_user` с id, вычисленным из uid Firebase (стабильный между
+   переустановками), имя — из части почты до «@», `phone = ""`, затем
+   `MessagesController.cleanup()` → `ConnectionsManager.setUserId()` →
+   `UserConfig.clearConfig()` → `setCurrentUser()` → `saveConfig(true)` →
+   `MessagesStorage.cleanup(true)` → `putUsersAndChats()` → `putUser()`. Это
+   ровно рецепт родного `LoginActivity.onAuthSuccess()` минус сетевые вызовы.
+   Telegram считает клиент активированным по `currentUser != null`, поэтому
+   дальше всё работает штатно;
+4. `presentFragment(new MainTabsActivity().prepareDialogsActivity(args), true)` —
+   тот же переход к списку чатов, что делает LoginActivity после входа.
+
+`KamiGramFbTransport.allowed()` теперь проверяет `allowAuth()` **до**
+`isClientActivated()`: при `FIREBASE_ALLOW_AUTH=0` в сеть Telegram не уходит
+ничего, включая `auth.*`.
+
 ## Медиа: фото, видео, голосовые и файлы — base64 в RTDB
 
 Firebase Storage запрещён, поэтому байты живут в самой базе реалтайма
@@ -163,7 +204,9 @@ Firebase SDK и `google-services.json` не нужны — всё ходит о�
 * **Вход через серверы Telegram** — без сессии Telegram не существует, поэтому
   по умолчанию включён: вход и `help.getConfig` остаются на MTProto, вся
   переписка — на Firebase
-* **Аккаунт Firebase (почта и пароль)** — окно входа и регистрации
+* **Аккаунт Firebase (почта и пароль)** — смена аккаунта и выход (основной вход —
+  полноэкранный при запуске, см. «Вход: почта и пароль вместо номера телефона»);
+  отдельное окно входа и регистрации
   (`KamiGramFbLogin`): почта, пароль, «Войти», «Регистрация», «Выйти из
   аккаунта». Открывается само при первом старте, если режима включён, а входа нет
 * **Состояние Firebase** — сколько потоков живёт, когда было последнее событие,
@@ -172,7 +215,7 @@ Firebase SDK и `google-services.json` не нужны — всё ходит о�
 ## Сборка
 
 ```bash
-TG_DIR=/path/to/Telegram APP_NAME=Sakura APP_PACKAGE=com.kami.gram \
+TG_DIR=/path/to/Telegram APP_NAME=Sakura APP_PACKAGE=com.saku.tg \
   FIREBASE_RTDB=1 MTPROTO_KILL=1 bash mod/apply-mod.sh
 ```
 

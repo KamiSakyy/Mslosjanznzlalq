@@ -21,7 +21,7 @@ on:
         type: string
       app_package:
         description: "applicationId (свой, чтобы ставилось рядом с Telegram)"
-        default: "com.kami.gram"
+        default: "com.saku.tg"
         type: string
       version_suffix:
         description: "Суффикс версии (r106: пусто — без надписи mod)"
@@ -99,7 +99,7 @@ jobs:
 
     env:
       APP_NAME: ${{ inputs.app_name || 'Sakura' }}
-      APP_PACKAGE: ${{ inputs.app_package || 'com.kami.gram' }}
+      APP_PACKAGE: ${{ inputs.app_package || 'com.saku.tg' }}
       APP_VERSION_SUFFIX: ${{ inputs.version_suffix || '' }}
       ABIS: ${{ inputs.abis || 'arm64-v8a' }}
       TG_REF: ${{ inputs.tg_ref || '9552e5541e1274b9557c9832b204dbfcaf44b3dc' }}
@@ -236,7 +236,7 @@ jobs:
           # Пустые секреты = конфиг, зашитый в KamiGramFirebase.java (meow-874ce).
           FIREBASE_RTDB: ${{ vars.FIREBASE_RTDB || '1' }}
           MTPROTO_KILL: ${{ vars.MTPROTO_KILL || '1' }}
-          FIREBASE_ALLOW_AUTH: ${{ vars.FIREBASE_ALLOW_AUTH || '1' }}
+          FIREBASE_ALLOW_AUTH: ${{ vars.FIREBASE_ALLOW_AUTH || '0' }}
           FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}

@@ -319,11 +319,16 @@ public final class KamiGramConfig {
            r132: из тумблеров по умолчанию включён только локальный прокси.
            Категории поиска остаются включёнными — выдача как в оригинале. */
         /* r140: Firebase Realtime — основной транспорт мода, поэтому включён
-           по умолчанию вместе с полной обрезкой MTProto. Вход в аккаунт
-           остаётся разрешён: без сессии Telegram не существует. */
-        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_KILL_MTPROTO.equals(key)
-            || KEY_FIREBASE_ALLOW_AUTH.equals(key)) {
+           по умолчанию вместе с полной обрезкой MTProto.
+           r141: вход в аккаунт — ПОЧТА И ПАРОЛЬ (Firebase Authentication), номер
+           телефона Telegram не используется вовсе, поэтому вход через серверы
+           Telegram по умолчанию ЗАПРЕЩЁН, а локальный профиль создаётся сам. */
+        if (KEY_FIREBASE_RTDB.equals(key) || KEY_FIREBASE_KILL_MTPROTO.equals(key)) {
             return true;
+        }
+        /* KAMIGRAM_FIREBASE_ALLOW_AUTH_DEFAULT */
+        if (KEY_FIREBASE_ALLOW_AUTH.equals(key)) {
+            return false;
         }
         if (KEY_WS_PROXY.equals(key)) {
             return true;

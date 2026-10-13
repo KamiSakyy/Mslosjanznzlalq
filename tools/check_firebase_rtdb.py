@@ -28,7 +28,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATCHER = os.path.join(REPO, "mod/kamigram/apply_firebase_rtdb.py")
 CLASSES = ["KamiGramFirebase", "KamiGramRtdb", "KamiGramFbTransport",
            "KamiGramFbRealtime", "KamiGramFbService", "KamiGramFbAuth",
-           "KamiGramFbLogin", "KamiGramFbMedia"]
+           "KamiGramFbLogin", "KamiGramFbMedia", "KamiGramLoginFragment"]
 NEEDED = [
     "TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java",
     "TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java",
@@ -143,7 +143,7 @@ def check_syntax(kami_dir):
         if body.count("(") != body.count(")"):
             fail("%s: круглые скобки не сбалансированы" % name)
         body_raw = read(path)
-        if MARK not in body_raw and not re.search(r"KAMIGRAM_FIREBASE_[A-Z]+_R140", body_raw):
+        if MARK not in body_raw and not re.search(r"KAMIGRAM_FIREBASE_[A-Z]+_R14[0-9]", body_raw):
             fail("%s: нет маркера %s" % (name, MARK))
 
 
@@ -214,8 +214,11 @@ def check_hooks(work):
         fail("перехват Firebase встал раньше сетевого фильтра")
     if native >= 0 and fire > native:
         fail("перехват Firebase стоит после отправки в native — запрос уже ушёл")
-    if MARK not in read(os.path.join(work, NEEDED[1])):
+    launch = read(os.path.join(work, NEEDED[1]))
+    if MARK not in launch:
         fail("реалтайм не поднимается в LaunchActivity")
+    if "KamiGramLoginFragment.forAccount(currentAccount)" not in launch:
+        fail("экран входа по почте не подменён в getClientNotActivatedFragment")
     if MARK not in read(os.path.join(work, NEEDED[2])):
         fail("комната открытого чата не подписывается в ChatActivity")
     if "KamiGramFbService" not in read(os.path.join(work, NEEDED[3])):
@@ -267,9 +270,25 @@ def check_protocol(kami_dir):
         if symbol not in login:
             fail("в окне входа нет %s" % symbol)
     firebase = read(os.path.join(kami_dir, "KamiGramFirebase.java"))
-    for symbol in ("KamiGramFbAuth.signedIn", "KamiGramFbAuth.token", "onAuthChanged"):
+    for symbol in ("KamiGramFbAuth.signedIn", "KamiGramFbAuth.token", "onAuthChanged",
+                   "createLocalAccount", "setCurrentUser", "putUsersAndChats"):
         if symbol not in firebase:
             fail("ядро Firebase не связано с авторизацией (%s)" % symbol)
+    if "signInOrSignUp" not in auth:
+        fail("нет входа одним нажатием (signInOrSignUp)")
+    gate = read(os.path.join(kami_dir, "KamiGramLoginFragment.java"))
+    for symbol in ("extends BaseFragment", "MainTabsActivity", "Theme.getColor",
+                   "KamiGramFbAuth.signInOrSignUp", "KamiGramFirebase.createLocalAccount",
+                   "presentFragment"):
+        if symbol not in gate:
+            fail("экран входа не умеет %s" % symbol)
+    if gate.index("allowAuth()") < 0 or "forAccount" not in gate:
+        fail("экран входа не подменяет номер телефона")
+    if transport.index("allowAuth()") > transport.index("isClientActivated()"):
+        fail("в allowed() проверка allowAuth обязана стоять ПЕРЕД isClientActivated")
+    config = read(os.path.join(REPO, "mod/kamigram/KamiGramConfig.java"))
+    if "KAMIGRAM_FIREBASE_ALLOW_AUTH_DEFAULT" not in config:
+        fail("нет маркера дефолта «вход через серверы Telegram»")
 
 
 def check_config(kami_dir):
@@ -317,6 +336,8 @@ def main():
         print("  входящие   : processUpdateArray (те же апдейты, что от серверов Telegram)")
         print("  медиа      : фото/видео/голос/файлы base64 в RTDB (media/{id}/c/{n}); Firebase Storage не используется")
         print("  вход       : Email/Password (accounts:signUp + accounts:signInWithPassword), анонима нет")
+        print("  экран входа: полноэкранный KamiGramLoginFragment вместо номера телефона (почта + пароль)")
+        print("  номер ТГ   : не запрашивается, локальный профиль создаётся сам (createLocalAccount)")
         print("  идемпотент : да")
         sys.stderr.write(output)
     finally:
