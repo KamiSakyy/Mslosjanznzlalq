@@ -3649,6 +3649,50 @@ else
     skip "P142 починка видео отключена (ZERO_TRAFFIC=0)"
 fi
 
+# P143. r143 — большой каталог в боте @anime: озвучки, серии, скриншоты.
+#      Поиск и инлайн — по всему каталогу (тысячи тайтлов), в карточке —
+#      выбор озвучки, сетка серий с прикреплённым видео, скриншоты;
+#      убраны торренты, донат и внешние ссылки; плеер подставляет заголовок
+#      источника в запросы чанков. Файлы — в mod/edited/r143/.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    KAMI_PKG="$JAVA_ROOT/org/telegram/messenger/kamigram"
+    EDITED_R143="$SCRIPT_DIR/edited/r143"
+    [ -d "$EDITED_R143" ] || die "P143: нет $EDITED_R143"
+    for f in \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimeBot.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAnimePlayer.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramShikimori.java \
+        TMessagesProj/src/main/java/org/telegram/messenger/secretmedia/ExtendedDefaultDataSource.java \
+        TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java \
+    ; do
+        [ -f "$EDITED_R143/$f" ] || die "P143: нет $EDITED_R143/$f"
+        cp -f "$EDITED_R143/$f" "$TG_DIR/$f" || die "P143: не скопировался $f"
+    done
+    mkdir -p "$KAMI_PKG/src"
+    for f in \
+        Cfg EpisodeRow Fmt J Lookup Match MemCache Net Resolver Shots Site \
+        SourceEngine SourceResult SourceUtil Sources StreamSource Track VariantRow Yani \
+    ; do
+        [ -f "$EDITED_R143/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/src/$f.java" ] || die "P143: нет src/$f.java"
+        cp -f "$EDITED_R143/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/src/$f.java" "$KAMI_PKG/src/$f.java" || die "P143: не скопировался src/$f.java"
+    done
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "YANI_SID" || die "P143: бот без большого каталога"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "sendYaniAnime" || die "P143: бот без карточки каталога"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "inlineArticleYani" || die "P143: бот без инлайн-карточки"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" 'BOT_NAME = "Аниме"' || die "P143: бот не переименован"
+    has "$KAMI_PKG/KamiGramAnimeBot.java" "TL_webDocumentNoProxy" || die "P143: инлайн без миниатюр"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "refererFor" || die "P143: плеер без заголовка источника"
+    has "$KAMI_PKG/KamiGramAnimePlayer.java" "streamKind" || die "P143: плеер без типа потока"
+    has "$JAVA_ROOT/org/telegram/messenger/secretmedia/ExtendedDefaultDataSource.java" "KAMIGRAM_ANIME_REFERER_R143" || die "P143: нет заголовка в запросах"
+    has "$JAVA_ROOT/org/telegram/ui/PhotoViewer.java" "KAMIGRAM_ANIME_KIND_R143" || die "P143: нет типа потока в просмотре"
+    has "$KAMI_PKG/src/Yani.java" "need_videos" || die "P143: нет клиента каталога"
+    has "$KAMI_PKG/src/SourceEngine.java" "public static List<Track> tracks" || die "P143: нет подбора озвучек"
+    ok "P143 r143: большой каталог + озвучки + заголовок источника"
+else
+    skip "P143 большой каталог отключён (ZERO_TRAFFIC=0)"
+fi
+
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
 #      P100-патчи вставляли вызовы классов Sakura, а сами классы в дерево не
@@ -3666,7 +3710,8 @@ import re
 import sys
 
 root = sys.argv[1]
-pkg_re = re.compile(r'org\.telegram\.(?:messenger|ui\.Components)\.kamigram\.([A-Za-z_][A-Za-z0-9_]*)')
+pkg_re = re.compile(r'org\.telegram\.(?:messenger|ui\.Components)\.kamigram\.(?:[a-z][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)')
+nopkg_re = re.compile(r'(?m)^package [^\n]*\n')
 call_re = re.compile(r'\b(Kami[A-Za-z0-9_]*|ThemeHook)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(')
 # Package-private declarations count too, so the modifier list is optional.
 decl_re = re.compile(
@@ -3694,7 +3739,7 @@ for dirpath, _dirs, files in os.walk(root):
             present[name[:-5]] = path
             members = set(decl_re.findall(source)) | set(field_re.findall(source))
             present[name[:-5]] = (path, members)
-        for symbol in pkg_re.findall(source):
+        for symbol in pkg_re.findall(nopkg_re.sub('', source)):
             refs[symbol].add(path)
         for klass, member in call_re.findall(source):
             calls[(klass, member)].add(path)
