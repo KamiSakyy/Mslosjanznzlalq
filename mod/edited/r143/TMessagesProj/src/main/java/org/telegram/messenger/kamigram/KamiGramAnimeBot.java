@@ -2232,10 +2232,11 @@ public final class KamiGramAnimeBot {
                 return;
             }
             new Thread(() -> {
-                int aid = resolveYani(d.card.id, d);
-                if (aid <= 0) {
-                    aid = resolveAnilibria(d);
+                int found = resolveYani(d.card.id, d);
+                if (found <= 0) {
+                    found = resolveAnilibria(d);
                 }
+                final int aid = found;
                 AndroidUtilities.runOnUIThread(() -> {
                     if (aid > 0) {
                         sendAnime(account, aid, 1);
@@ -2327,11 +2328,10 @@ public final class KamiGramAnimeBot {
                 return;
             }
             new Thread(() -> {
-                final List<String> extra;
+                List<String> extra = null;
                 try {
                     extra = Shots.fetch(shikiId, 0);
                 } catch (Throwable ignore) {
-                    extra = null;
                 }
                 final List<KamiGramShikimori.Shot> fb = new ArrayList<>();
                 if (extra != null) {
