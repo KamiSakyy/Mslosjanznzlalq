@@ -22,6 +22,7 @@ import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.ProxyListActivity;
 
@@ -255,9 +256,7 @@ public final class KamiGramCenter {
            канала убран — такая кнопка уже есть в настройках Telegram.
            r137: детальная разбивка памяти — отдельный экран, не штатная очистка. */
         card(root, context, new Row[]{
-            // r138: локальный бот @anime — обычный чат Telegram, открывает
-            // родной ChatActivity; дизайн рисует сам Telegram.
-            Row.action("⛩ Смотреть аниме", () -> openAnime(context)),
+            Row.action("ИИ-автоответчик", () -> KamiGramAI.showManager(context, UserConfig.selectedAccount)),
             Row.action("Разработчик Sakura", () -> KamiGramBranding.openChannelInApp(context)),
             Row.action("Загрузки", () -> openDownloads(context)),
             Row.action("Скрытый кэш", () -> KamiGramHiddenCache.show(context))
@@ -510,16 +509,6 @@ public final class KamiGramCenter {
             if (activity instanceof LaunchActivity) {
                 ((LaunchActivity) activity).presentFragment(new ProxyListActivity());
             }
-        } catch (Throwable throwable) {
-            KamiGramLog.e(throwable);
-        }
-    }
-
-    /** r138: локальный бот @anime — открывается как обычный чат. */
-    public static void openAnime(Context context) {
-        try {
-            dismissAll();
-            KamiGramAnimeBot.openFromCenter(context);
         } catch (Throwable throwable) {
             KamiGramLog.e(throwable);
         }
