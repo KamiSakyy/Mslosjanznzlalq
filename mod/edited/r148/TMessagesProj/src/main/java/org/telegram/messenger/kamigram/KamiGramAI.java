@@ -41,7 +41,9 @@ public final class KamiGramAI {
     private static final String MODEL = "gpt-oss-20b";
     private static final int MAX_CONTEXT_MESSAGES = 12;
     private static final int MAX_TEXT_CHARS = 2400;
-    private static final ScheduledExecutorService QUEUE = Executors.newScheduledThreadPool(2);
+    private static final long API_INTERVAL_MS = 31000L;
+    private static final String NEXT_API_TIME = "_next_public_ai_request";
+    private static final ScheduledExecutorService QUEUE = Executors.newScheduledThreadPool(1);
     private static final ConcurrentHashMap<String, ScheduledFuture<?>> PENDING = new ConcurrentHashMap<>();
 
     private KamiGramAI() {
@@ -226,6 +228,7 @@ public final class KamiGramAI {
         JSONArray history = readHistory(account, dialogId);
         if (history.length() == 0) return;
         try {
+            awaitProviderSlot();
             String answer = requestAnswer(prompt, history);
             if (answer == null || answer.trim().isEmpty() || !isEnabled(account, dialogId)) return;
             answer = answer.trim();
@@ -241,6 +244,15 @@ public final class KamiGramAI {
         } catch (Throwable t) {
             // Do not log chat text, prompts, or provider responses.
             KamiGramLog.e(t);
+        }
+    }
+
+    private static void awaitProviderSlot() throws InterruptedException {
+        synchronized (KamiGramAI.class) {
+            long now = System.currentTimeMillis();
+            long nextAllowed = prefs().getLong(NEXT_API_TIME, 0L);
+            if (nextAllowed > now) Thread.sleep(nextAllowed - now);
+            prefs().edit().putLong(NEXT_API_TIME, System.currentTimeMillis() + API_INTERVAL_MS).apply();
         }
     }
 

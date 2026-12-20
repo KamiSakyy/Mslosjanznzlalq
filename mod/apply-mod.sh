@@ -3464,7 +3464,7 @@ fi
 # =============================================================================
 # ИИ-ответчик: работает только в личных чатах, которые пользователь явно включил.
 # Текст передаётся внешнему API после подтверждения в интерфейсе.
-AI_FILES="$SCRIPT_DIR/edited/r139"
+AI_FILES="$SCRIPT_DIR/edited/r148"
 AI_JAVA="$JAVA_ROOT/org/telegram/messenger"
 [ -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java" ] || die "Нет официального файла NotificationsController для ИИ"
 [ -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramCenter.java" ] || die "Нет центра Sakura с настройкой ИИ"
