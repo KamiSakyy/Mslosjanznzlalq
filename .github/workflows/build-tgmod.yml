@@ -9,7 +9,8 @@ name: Build TG Mod APK
 #  upstream-keystore (android / androidkey / android).
 #
 #  Запуск: Actions → Build TG Mod APK → Run workflow.
-#  Сборка идёт ~40–70 минут (первый раз), дальше быстрее за счёт ccache/Gradle-кэша.
+#  Первый чистый arm64-прогон занимает ~40–70 минут; timeout job — 240 минут.
+#  Не прерывать только из-за длительного Gradle assemble: он собирает весь APK.
 # =============================================================================
 
 on:
