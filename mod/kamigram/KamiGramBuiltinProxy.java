@@ -59,6 +59,7 @@ public final class KamiGramBuiltinProxy {
     private static final HashSet<String> PRESET_KEYS = new HashSet<>();
 
     private static boolean inited;
+    private static boolean legacyLocalProxyMigrationDone;
     private static boolean watchPosted;
     private static boolean loadingProxyList;
     private static long lastRoute;
@@ -105,19 +106,50 @@ public final class KamiGramBuiltinProxy {
         }
     }
 
+    private static boolean isObsoleteLocalProxy(SharedConfig.ProxyInfo proxy, HashSet<String> secrets) {
+        try {
+            return proxy != null && proxy.settings != null && "127.0.0.1".equals(proxy.settings.getAddress())
+                && proxy.settings.getPort() == 1443 && secrets.contains(proxy.settings.getSecret());
+        } catch (Throwable ignore) { return false; }
+    }
+
+    /** Drop only the previous Sakura loopback proxy, never arbitrary user proxies. */
+    private static void removeObsoleteLocalProxy() {
+        if (legacyLocalProxyMigrationDone) return;
+        final String oldSecretKey = "kamigram_local_proxy_secret";
+        final HashSet<String> secrets = new HashSet<>();
+        final ArrayList<SharedPreferences> stores = new ArrayList<>();
+        try {
+            stores.add(MessagesController.getGlobalMainSettings());
+            for (int account = 0; account < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT; account++) {
+                SharedPreferences preferences = MessagesController.getMainSettings(account);
+                if (preferences != null && !stores.contains(preferences)) stores.add(preferences);
+            }
+            for (SharedPreferences preferences : stores) {
+                if (preferences == null) continue;
+                String value = preferences.getString(oldSecretKey, "");
+                if (value != null && value.matches("[0-9a-fA-F]{32}")) secrets.add("dd" + value.toLowerCase());
+            }
+            if (!secrets.isEmpty()) {
+                for (SharedConfig.ProxyInfo proxy : new ArrayList<>(SharedConfig.proxyList))
+                    if (isObsoleteLocalProxy(proxy, secrets)) SharedConfig.deleteProxy(proxy);
+                if (isObsoleteLocalProxy(SharedConfig.currentProxy, secrets)) SharedConfig.deleteProxy(SharedConfig.currentProxy);
+            }
+            for (SharedPreferences preferences : stores)
+                if (preferences != null) preferences.edit().remove(oldSecretKey).remove("kamigram_ws_proxy").apply();
+            legacyLocalProxyMigrationDone = true;
+        } catch (Throwable throwable) { KamiGramLog.e(throwable); }
+    }
+
     /** Запускается из LaunchActivity и безопасен до входа в аккаунт. */
     public static void init(final Context context) {
         ensureBuiltinsLoaded();
+        removeObsoleteLocalProxy();
         if (!enabled()) {
             disableOurProxy();
             return;
         }
-        /* KAMIGRAM_BUILTIN_ALWAYS_ON_R120: каталог встроенных прокси
-           загружается до входа. r132: маршрутом по умолчанию является
-           локальный прокси; встроенные включаются, только если он не жив. */
-        if (KamiGramWsProxy.holdsPriority()) {
-            return;
-        }
+        /* KAMIGRAM_BUILTIN_ALWAYS_ON_R120: каталог встроенных прокси загружается до входа. */
         if (!enabled()) {
             return;
         }
@@ -327,19 +359,10 @@ public final class KamiGramBuiltinProxy {
      * жив. Резерв включается только при подтверждённом сбое или отсутствии
      * текущего прокси.
      */
-    /**
-     * Локальный прокси умер или выключен: встроенные становятся маршрутом.
-     * Тумблер SakuProxy включается, чтобы подпись совпадала с фактом.
-     */
+    /** Enable the existing SakuProxy catalog when Telegram has no usable route. */
     public static void engageFallback(Context context) {
-        /* KAMIGRAM_LOCAL_PROXY_FALLBACK_R132 */
         try {
-            if (KamiGramWsProxy.holdsPriority()) {
-                return;
-            }
-            if (!enabled()) {
-                return;
-            }
+            if (!enabled()) return;
             ensureBuiltinsLoaded();
             route(context, true);
         } catch (Throwable throwable) {
@@ -349,9 +372,6 @@ public final class KamiGramBuiltinProxy {
 
     public static void route(final Context context, final boolean first) {
         try {
-            if (KamiGramWsProxy.holdsPriority()) {
-                return;
-            }
             if (!enabled()) {
                 return;
             }

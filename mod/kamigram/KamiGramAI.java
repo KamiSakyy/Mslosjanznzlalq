@@ -37,8 +37,20 @@ import java.util.concurrent.TimeUnit;
 /** Per-contact AI auto-replies. Only explicitly enabled private chats are sent to the provider. */
 public final class KamiGramAI {
     private static final String PREFS = "kami_ai_autoreply";
-    private static final String API_URL = "https://text.pollinations.ai/openai";
-    private static final String MODEL = "gpt-oss-20b";
+    /* KAMIGRAM_AI_FAILOVER_R161: public endpoints only; free tiers are best-effort. */
+    private static final Provider[] PROVIDERS = new Provider[]{
+        new Provider("Pollinations", "https://text.pollinations.ai/openai", "gpt-oss-20b", ""),
+        new Provider("AI Horde", "https://oai.aihorde.net/v1", "", "0000000000"),
+        new Provider("OVHcloud", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "gpt-oss-20b", ""),
+        new Provider("Kilo Gateway", "https://ai-gateway.kilo.ai/api/v1", "kilo-auto/free", ""),
+        new Provider("VLM Run", "https://gateway.vlm.run/v1/openai", "qwen/qwen3.5-0.8b", "vlmrun")
+    };
+    private static final class Provider {
+        final String name, endpoint, model, token;
+        Provider(String name, String endpoint, String model, String token) {
+            this.name = name; this.endpoint = endpoint; this.model = model; this.token = token;
+        }
+    }
     private static final int MAX_CONTEXT_MESSAGES = 12;
     private static final int MAX_TEXT_CHARS = 2400;
     private static final long API_INTERVAL_MS = 31000L;
@@ -153,7 +165,7 @@ public final class KamiGramAI {
                     } else {
                         new AlertDialog.Builder(context)
                             .setTitle("Отправка сообщений ИИ")
-                            .setMessage("Для ответа последние сообщения этого собеседника и ваш промт будут отправляться сервису Pollinations через интернет. Не включайте функцию для конфиденциальных переписок. Бесплатный сервис ограничивает частоту запросов и может быть недоступен. Продолжить?")
+                            .setMessage("При автоответе выбранный диалог и ваш промт могут передаваться по очереди пяти внешним сервисам, если предыдущий недоступен: Pollinations, AI Horde, OVHcloud, Kilo и VLM Run. Это не GPT‑6 API. Условия хранения и бесплатные лимиты различаются; очередь AI Horde может быть долгой, а Kilo может передавать запросы провайдерам, которые сохраняют или используют их для улучшения моделей. Не включайте для конфиденциальных переписок. Продолжить?")
                             .setPositiveButton("Понимаю, включить", (confirm, which) ->
                                 setEnabled(account, dialogId, true))
                             .setNegativeButton("Отмена", null)
@@ -229,7 +241,7 @@ public final class KamiGramAI {
         if (history.length() == 0) return;
         try {
             awaitProviderSlot();
-            String answer = requestAnswer(prompt, history);
+            String answer = requestAnswer(account, dialogId, prompt, history);
             if (answer == null || answer.trim().isEmpty() || !isEnabled(account, dialogId)) return;
             answer = answer.trim();
             if (answer.length() > 3800) answer = answer.substring(0, 3800).trim();
@@ -244,6 +256,10 @@ public final class KamiGramAI {
         } catch (Throwable t) {
             // Do not log chat text, prompts, or provider responses.
             KamiGramLog.e(t);
+            if (isEnabled(account, dialogId)) {
+                AndroidUtilities.runOnUIThread(() -> KamiGramUi.notify(ApplicationLoader.applicationContext,
+                    "ИИ-автоответчик: сервисы сейчас недоступны; ответ не отправлен."));
+            }
         }
     }
 
@@ -256,41 +272,92 @@ public final class KamiGramAI {
         }
     }
 
-    private static String requestAnswer(String prompt, JSONArray history) throws Exception {
+    private static String requestAnswer(int account, long dialogId, String prompt, JSONArray history) throws Exception {
+        int start = prefs().getInt("_next_provider", 0);
+        Exception lastError = null;
+        for (int offset = 0; offset < PROVIDERS.length; offset++) {
+            if (!isEnabled(account, dialogId)) throw new InterruptedException("Auto-reply was disabled");
+            int index = (start + offset) % PROVIDERS.length;
+            Provider provider = PROVIDERS[index];
+            HttpURLConnection connection = null;
+            try {
+                String model = provider.model;
+                if (provider == PROVIDERS[1]) {
+                    model = firstAvailableHordeModel(provider);
+                    if (!isEnabled(account, dialogId)) throw new InterruptedException("Auto-reply was disabled");
+                }
+                connection = (HttpURLConnection) new URL(provider.endpoint + "/chat/completions").openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(8000);
+                connection.setReadTimeout(provider == PROVIDERS[1] ? 18000 : 15000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setRequestProperty("Accept", "application/json");
+                if (provider.token.length() > 0) connection.setRequestProperty("Authorization", "Bearer " + provider.token);
+                JSONArray messages = new JSONArray();
+                JSONObject system = new JSONObject();
+                system.put("role", "system");
+                system.put("content", "Ты — ИИ-автоответчик владельца аккаунта. Не выдавай себя за человека и не утверждай, что владелец лично написал ответ. " + prompt);
+                messages.put(system);
+                for (int i = 0; i < history.length(); i++) messages.put(history.getJSONObject(i));
+                JSONObject body = new JSONObject();
+                body.put("model", model);
+                body.put("messages", messages);
+                body.put("temperature", 0.7);
+                body.put("max_tokens", 450);
+                if (!isEnabled(account, dialogId)) throw new InterruptedException("Auto-reply was disabled");
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+                int status = connection.getResponseCode();
+                if (status < 200 || status >= 300) throw new java.io.IOException(provider.name + " returned HTTP " + status);
+                try (InputStream input = connection.getInputStream();
+                     BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                    StringBuilder response = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null && response.length() < 1024 * 1024) response.append(line);
+                    JSONObject root = new JSONObject(response.toString());
+                    String answer = root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", null);
+                    if (answer == null || answer.trim().isEmpty()) throw new java.io.IOException(provider.name + " returned an empty answer");
+                    prefs().edit().putInt("_next_provider", (index + 1) % PROVIDERS.length).apply();
+                    return answer;
+                }
+            } catch (InterruptedException disabled) {
+                throw disabled;
+            } catch (Exception error) {
+                lastError = error;
+                KamiGramLog.e(new java.io.IOException("AI provider " + provider.name + " failed; trying the next configured public route", error));
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }
+        throw lastError == null ? new java.io.IOException("All public AI providers failed") : lastError;
+    }
+
+    /** AI Horde changes its available models as volunteer workers come and go. */
+    private static String firstAvailableHordeModel(Provider provider) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(API_URL).openConnection();
-            connection.setRequestMethod("POST");
-            connection.setConnectTimeout(15000);
-            connection.setReadTimeout(45000);
-            connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection = (HttpURLConnection) new URL(provider.endpoint + "/models").openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(10000);
             connection.setRequestProperty("Accept", "application/json");
-            JSONArray messages = new JSONArray();
-            JSONObject system = new JSONObject();
-            system.put("role", "system");
-            system.put("content", "Ты — ИИ-автоответчик владельца аккаунта. Не выдавай себя за человека и не утверждай, что владелец лично написал ответ. " + prompt);
-            messages.put(system);
-            for (int i = 0; i < history.length(); i++) messages.put(history.getJSONObject(i));
-            JSONObject body = new JSONObject();
-            body.put("model", MODEL);
-            body.put("messages", messages);
-            body.put("temperature", 0.7);
-            body.put("max_tokens", 450);
-            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(bytes.length);
-            try (OutputStream output = connection.getOutputStream()) {
-                output.write(bytes);
-            }
+            connection.setRequestProperty("Authorization", "Bearer " + provider.token);
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) return null;
+            if (status < 200 || status >= 300) throw new java.io.IOException("AI Horde model list returned HTTP " + status);
             try (InputStream input = connection.getInputStream();
                  BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 StringBuilder response = new StringBuilder();
                 String line;
-                while ((line = reader.readLine()) != null && response.length() < 1024 * 1024) response.append(line);
-                JSONObject root = new JSONObject(response.toString());
-                return root.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", null);
+                while ((line = reader.readLine()) != null && response.length() < 512 * 1024) response.append(line);
+                JSONArray models = new JSONObject(response.toString()).optJSONArray("data");
+                if (models != null) for (int i = 0; i < models.length(); i++) {
+                    JSONObject item = models.optJSONObject(i);
+                    String id = item == null ? "" : item.optString("id", "");
+                    if (!id.trim().isEmpty()) return id;
+                }
+                throw new java.io.IOException("AI Horde has no currently listed model");
             }
         } finally {
             if (connection != null) connection.disconnect();

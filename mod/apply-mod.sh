@@ -1157,7 +1157,6 @@ def insert_after(path, anchor, block, marker, context_expr):
 resume_block = (
     '        /* ' + 'KAMIGRAM_SMART_PROXY' + ' */\n'
     '        try {\n'
-    '            org.telegram.messenger.kamigram.KamiGramWsProxy.restoreIfEnabled(); /* KAMIGRAM_LOCAL_PROXY_EARLY_R132 */\n'
     '            org.telegram.messenger.kamigram.KamiGramBuiltinProxy.init(__CTX__); /* KAMIGRAM_BUILTIN_EARLY_R120 */\n'
     '            org.telegram.messenger.kamigram.KamiGramProxyHelper.activateFromClipboard(__CTX__);\n'
     '            org.telegram.messenger.kamigram.KamiGramProxyHelper.watchProxy(__CTX__);\n'
@@ -2019,7 +2018,7 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     grep -q 'MAX_ACCOUNT_COUNT = 10;' "$UC" || die "P96: не удалось расширить лимит аккаунтов"
     ok "P96 АККАУНТЫ: лимит расширен с 4 до 10 (можно держать 10 аккаунтов)"
 
-    for f in KamiGramAds KamiGramVerified KamiGramTextOnly KamiGramUi KamiGramBuiltinProxy KamiGramDialog KamiGramFirstRun KamiGramSelfCheck KamiGramFont KamiGramOptimize KamiGramProxyStatus KamiGramBuild KamiGramIntroText KamiGramWsProxy KamiGramProxyCore KamiGramAudioGuard; do
+    for f in KamiGramAds KamiGramVerified KamiGramTextOnly KamiGramUi KamiGramBuiltinProxy KamiGramDialog KamiGramFirstRun KamiGramSelfCheck KamiGramFont KamiGramOptimize KamiGramProxyStatus KamiGramBuild KamiGramIntroText KamiGramAudioGuard; do
         [ -f "$KAMIGRAM_SRC/$f.java" ] || die "P96: нет $KAMIGRAM_SRC/$f.java"
         cp -f "$KAMIGRAM_SRC/$f.java" "$KAMI_PKG/$f.java"
     done
@@ -3229,166 +3228,43 @@ has "$KAMI_PKG/KamiGramCenter.java" "Искать ботов" || die "P130: ту
 ok "P130 r129: в Центре только возвращённые тумблеры глобального поиска (дефолт = оригинал с ботами), лишнее из r128 убрано"
 
 # =============================================================================
-# P131. r132 — локальный прокси из собственного исходника: MTProto через
-#       Cloudflare, список фронтов из этого исходника. Чужой WS-транспорт и
-#       его библиотека не используются. Сервис specialUse, один тумблер,
-#       старт до входа в аккаунт, при сбое — резерв SakuProxy.
-# =============================================================================
-PROXY_SRC="$SCRIPT_DIR/proxy-native"
-[ -f "$PROXY_SRC/tsproxy.cpp" ] || die "P131: нет ядра локального прокси"
-[ -f "$PROXY_SRC/crypto.cpp" ] || die "P131: нет криптографии прокси"
-[ -f "$PROXY_SRC/jni_bridge.cpp" ] || die "P131: нет моста прокси"
-[ -f "$PROXY_SRC/CMakeLists.txt" ] || die "P131: нет сборки ядра"
-grep -q "virkgj.com" "$PROXY_SRC/tsproxy.cpp" || die "P131: в ядре нет списка Cloudflare-фронтов"
-! grep -q "flowseal\|amurcanov\|libtgwsproxy" "$PROXY_SRC/tsproxy.cpp" "$PROXY_SRC/jni_bridge.cpp" || die "P131: в ядре чужой транспорт"
-
-NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
-if [ -z "$NDK_DIR" ]; then
-    SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-    if [ -n "$SDK_DIR" ] && [ -d "$SDK_DIR/ndk" ]; then
-        NDK_DIR=$(ls -d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -1)
-    fi
-fi
-PREBUILT_JNI="$TG_DIR/TMessagesProj/prebuilt-jni"
-mkdir -p "$PREBUILT_JNI/arm64-v8a"
-PROXY_BUILT=0
-if [ -n "$NDK_DIR" ] && [ -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
-    PROXY_BUILD="$TG_DIR/sakura-proxy-build"
-    rm -rf "$PROXY_BUILD"
-    cmake -S "$PROXY_SRC" -B "$PROXY_BUILD" \
-        -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
-        -DANDROID_ABI=arm64-v8a \
-        -DANDROID_PLATFORM=android-21 \
-        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
-        -DCMAKE_BUILD_TYPE=Release \
-        || die "P131: cmake ядра прокси не настроился"
-    cmake --build "$PROXY_BUILD" --target sakura_proxy -j "$(nproc)" \
-        || die "P131: ядро прокси не скомпилировалось"
-    PROXY_SO=$(find "$PROXY_BUILD" -name 'libsakura_proxy.so' | head -1)
-    [ -n "$PROXY_SO" ] || die "P131: libsakura_proxy.so не собран"
-    cp -f "$PROXY_SO" "$PREBUILT_JNI/arm64-v8a/libsakura_proxy.so"
-    PROXY_BUILT=1
-elif [ -n "${GITHUB_ACTIONS:-}" ]; then
-    die "P131: NDK не найден, локальный прокси не собрать"
-else
-    echo "P131: NDK нет — сборка ядра будет на CI, исходники проверены"
-fi
-
-python3 - "$TG_DIR" <<'PY' || die "P131: каталог нативной библиотеки не подключён"
-import io, sys
-tg = sys.argv[1]
-
-def patch(path, old, new):
-    with io.open(path, encoding='utf-8') as fh:
-        text = fh.read()
-    if new in text:
-        return
-    if old not in text:
-        sys.stderr.write('P131: якорь не найден в %s\n' % path)
-        sys.exit(1)
-    with io.open(path, 'w', encoding='utf-8') as fh:
-        fh.write(text.replace(old, new, 1))
-
-patch(tg + '/TMessagesProj/build.gradle',
-      "sourceSets.main.jniLibs.srcDirs = ['./jni/']",
-      "sourceSets.main.jniLibs.srcDirs = ['./jni/', './prebuilt-jni/']")
-patch(tg + '/TMessagesProj_App/build.gradle',
-      "sourceSets.main.jniLibs.srcDirs = ['../TMessagesProj/jni/']",
-      "sourceSets.main.jniLibs.srcDirs = ['../TMessagesProj/jni/', '../TMessagesProj/prebuilt-jni/']")
-PY
-
+# P131. Удаление встроенного локального прокси.
+#      Штатные прокси Telegram, пользовательские записи и отдельный SakuProxy остаются.
 MANIFEST="$TG_DIR/TMessagesProj/src/main/AndroidManifest.xml"
-python3 - "$MANIFEST" <<'PY' || die "P131: сервис локального прокси не вписан в манифест"
-import io, sys
-path = sys.argv[1]
-with io.open(path, encoding='utf-8') as fh:
-    src = fh.read()
-marker = 'kamigram.KamiGramWsProxy'
-while marker in src:
-    pos = src.find(marker)
-    start = src.rfind('<service', 0, pos)
-    if start == -1:
-        break
-    tag_end = src.find('>', pos)
-    if tag_end == -1:
-        break
-    if src[tag_end - 1] == '/':
-        end = tag_end + 1
-    else:
-        close = src.find('</service>', tag_end)
-        if close == -1:
-            break
-        end = close + len('</service>')
-    while end < len(src) and src[end] in ' \t':
-        end += 1
-    if end < len(src) and src[end] == '\n':
-        end += 1
-    line_start = src.rfind('\n', 0, start) + 1
-    src = src[:line_start] + src[end:]
-service = (
-    '        <service android:name="org.telegram.messenger.kamigram.KamiGramWsProxy"\n'
-    '            android:exported="false"\n'
-    '            android:stopWithTask="false"\n'
-    '            android:foregroundServiceType="specialUse">\n'
-    '            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"\n'
-    '                android:value="local-proxy"/>\n'
-    '        </service>\n'
-)
-anchor = '    </application>\n'
-if anchor not in src:
-    sys.exit('P131: нет конца application')
-src = src.replace(anchor, service + anchor, 1)
-for permission in ('android.permission.FOREGROUND_SERVICE',
-                   'android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
-                   'android.permission.WAKE_LOCK'):
-    if permission not in src:
-        index = src.index('<application')
-        src = src[:index] + '    <uses-permission android:name="%s"/>\n' % permission + src[index:]
-with io.open(path, 'w', encoding='utf-8') as fh:
-    fh.write(src)
-PY
-
-SAKURA_PRO="$TG_DIR/TMessagesProj/proguard-sakura.pro"
-if [ -f "$SAKURA_PRO" ] && ! grep -q "KamiGramProxyCore" "$SAKURA_PRO"; then
-    cat >> "$SAKURA_PRO" <<'PRO'
-
--keep class org.telegram.messenger.kamigram.KamiGramProxyCore { *; }
--keep class org.telegram.messenger.kamigram.KamiGramWsProxy { *; }
--keepclasseswithmembernames class * {
-    native <methods>;
-}
-PRO
-fi
-
-if [ "$PROXY_BUILT" = 1 ]; then
-    python3 - "$PREBUILT_JNI/arm64-v8a/libsakura_proxy.so" <<'PY' || die "P131: собранная библиотека прокси не подходит"
-import sys
-path = sys.argv[1]
-data = open(path, 'rb').read()
-if data[:4] != b'\x7fELF' or data[4] != 2:
-    sys.exit('не ELF64')
-need = b'Java_org_telegram_messenger_kamigram_KamiGramProxyCore_nativeStart'
-if need not in data:
-    sys.exit('нет JNI nativeStart')
-for banned in (b'flowseal', b'amurcanov', b'githubusercontent', b'libtgwsproxy'):
-    if banned in data:
-        sys.exit('в библиотеке чужое имя: ' + banned.decode())
-PY
-fi
-
-grep -q "kamigram.KamiGramWsProxy" "$MANIFEST" || die "P131: сервис не в манифесте"
-grep -q 'foregroundServiceType="specialUse"' "$MANIFEST" || die "P131: сервис не specialUse"
-grep -q "prebuilt-jni" "$TG_DIR/TMessagesProj/build.gradle" || die "P131: jniLibs не подключён"
-has "$KAMI_PKG/KamiGramProxyCore.java" "KAMIGRAM_LOCAL_PROXY_CORE_R132" || die "P131: мост ядра не скопирован"
-has "$KAMI_PKG/KamiGramWsProxy.java" "KAMIGRAM_LOCAL_PROXY_R132" || die "P131: сервис локального прокси не скопирован"
-has "$KAMI_PKG/KamiGramWsProxy.java" "nativeConfigure" || die "P131: сервис не вызывает ядро"
-has "$KAMI_PKG/KamiGramWsProxy.java" "t.me/proxy?server=" || die "P131: маршрут не MTProto"
-! grep -q "NativeLibrary\|WsBridge\|SOCKS5\|libtgwsproxy" "$KAMI_PKG/KamiGramWsProxy.java" || die "P131: старый WS/SOCKS транспорт не убран"
-has "$KAMI_PKG/KamiGramCenter.java" "Локальный прокси" || die "P131: тумблер локального прокси не в Центре"
-! grep -q "Локальный WS-прокси" "$KAMI_PKG/KamiGramCenter.java" || die "P131: в Центре осталось название WS"
-has "$KAMI_PKG/KamiGramBuiltinProxy.java" "KAMIGRAM_LOCAL_PROXY_FALLBACK_R132" || die "P131: нет резерва SakuProxy"
-has "$KAMI_PKG/KamiGramConfig.java" "KEY_WS_PROXY" || die "P131: нет ключа локального прокси"
-ok "P131 r132: локальный MTProto-прокси через Cloudflare из собственного исходника, приоритет до входа, резерв SakuProxy"
+python3 - "$TG_DIR" "$MANIFEST" <<'P131_CLEANUP' || die "P131: не удалось удалить локальный прокси из сборки"
+import io, os, re, sys
+tg, manifest = sys.argv[1:]
+with io.open(manifest, encoding='utf-8') as fh: src = fh.read()
+pattern = re.compile(r'^[ \t]*<service\b(?=[^>]*kamigram\.KamiGramWsProxy)[^>]*(?:/>|>.*?</service>)\s*\n?', re.S | re.M)
+src, _ = pattern.subn('', src)
+with io.open(manifest, 'w', encoding='utf-8') as fh: fh.write(src)
+for rel, old, new in (
+    ('TMessagesProj/build.gradle', "sourceSets.main.jniLibs.srcDirs = ['./jni/', './prebuilt-jni/']", "sourceSets.main.jniLibs.srcDirs = ['./jni/']"),
+    ('TMessagesProj_App/build.gradle', "sourceSets.main.jniLibs.srcDirs = ['../TMessagesProj/jni/', '../TMessagesProj/prebuilt-jni/']", "sourceSets.main.jniLibs.srcDirs = ['../TMessagesProj/jni/']"),
+):
+    path = os.path.join(tg, rel)
+    with io.open(path, encoding='utf-8') as fh: text = fh.read()
+    with io.open(path, 'w', encoding='utf-8') as fh: fh.write(text.replace(old, new))
+proguard = os.path.join(tg, 'TMessagesProj/proguard-sakura.pro')
+if os.path.isfile(proguard):
+    with io.open(proguard, encoding='utf-8') as fh: text = fh.read()
+    text = re.sub(r'(?m)^-keep class org\.telegram\.messenger\.kamigram\.KamiGram(?:ProxyCore|WsProxy) \{ \*; \}\n?', '', text)
+    with io.open(proguard, 'w', encoding='utf-8') as fh: fh.write(text)
+for rel in ('TMessagesProj/prebuilt-jni/arm64-v8a/libsakura_proxy.so', 'sakura-proxy-build'):
+    path = os.path.join(tg, rel)
+    if os.path.isdir(path):
+        import shutil; shutil.rmtree(path)
+    elif os.path.exists(path): os.remove(path)
+for name in ('KamiGramWsProxy.java', 'KamiGramProxyCore.java'):
+    path = os.path.join(tg, 'TMessagesProj/src/main/java/org/telegram/messenger/kamigram', name)
+    if os.path.exists(path): os.remove(path)
+P131_CLEANUP
+! grep -q "kamigram.KamiGramWsProxy" "$MANIFEST" || die "P131: локальный сервис остался"
+[ ! -f "$KAMI_PKG/KamiGramWsProxy.java" ] || die "P131: локальный сервис остался в исходниках"
+[ ! -f "$KAMI_PKG/KamiGramProxyCore.java" ] || die "P131: JNI-ядро осталось в исходниках"
+! grep -q "KamiGramWsProxy\\|KamiGramProxyCore\\|KEY_WS_PROXY" "$KAMI_PKG/KamiGramConfig.java" "$KAMI_PKG/KamiGramCenter.java" || die "P131: локальный прокси остался в настройках"
+has "$KAMI_PKG/KamiGramBuiltinProxy.java" "removeObsoleteLocalProxy" || die "P131: старый маршрут не удаляется при обновлении"
+ok "P131: локальный сервер/JNI удалён, SakuProxy и прокси Telegram сохранены"
 
 # =============================================================================
 # P132. r132 — перемотка аудио/музыки не зависает и не вылетает.
@@ -3397,9 +3273,7 @@ python3 "$KAMIGRAM_SRC/apply_r132_audio.py" "$TG_DIR" || die "P132: защита
 has "$JAVA_ROOT/org/telegram/ui/Components/VideoPlayer.java" "KAMIGRAM_AUDIO_GUARD_R132" || die "P132: плеер всё ещё делает точный seek аудио"
 has "$JAVA_ROOT/org/telegram/messenger/MediaController.java" "KamiGramAudioGuard.seeking" || die "P132: конец трека всё ещё уничтожает плеер при перемотке"
 has "$KAMI_PKG/KamiGramAudioGuard.java" "KAMIGRAM_AUDIO_GUARD_R132" || die "P132: страж перемотки не скопирован"
-has "$JAVA_ROOT/org/telegram/ui/LaunchActivity.java" "KAMIGRAM_LOCAL_PROXY_EARLY_R132" || die "P132: локальный прокси не стартует до входа"
-has "$JAVA_ROOT/org/telegram/ui/LoginActivity.java" "KAMIGRAM_LOCAL_PROXY_EARLY_R132" || die "P132: локальный прокси не стартует на экране входа"
-ok "P132 r132: перемотка аудио безопасна, локальный прокси поднимается до входа"
+ok "P132 r132: защита перемотки аудио установлена; локальный прокси не запускается"
 
 
 
@@ -3474,9 +3348,15 @@ cp -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/Kam
 cp -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAI.java" "$AI_JAVA/kamigram/KamiGramAI.java"
 has "$AI_JAVA/NotificationsController.java" "KamiGramAI.onIncomingMessage" || die "Не подключён входящий обработчик ИИ"
 has "$AI_JAVA/kamigram/KamiGramCenter.java" "ИИ-автоответчик" || die "В центре нет управления ИИ"
-has "$AI_JAVA/kamigram/KamiGramAI.java" "text.pollinations.ai/openai" || die "Не найден публичный API ИИ"
+has "$AI_JAVA/kamigram/KamiGramAI.java" "KAMIGRAM_AI_FAILOVER_R161" || die "Нет маршрутизатора API ИИ"
+for endpoint in "text.pollinations.ai/openai" "oai.aihorde.net/v1" "oai.endpoints.kepler.ai.cloud.ovh.net/v1" "ai-gateway.kilo.ai/api/v1" "gateway.vlm.run/v1/openai"; do
+    grep -q "$endpoint" "$AI_JAVA/kamigram/KamiGramAI.java" || die "Нет резервного API $endpoint"
+done
+has "$AI_JAVA/kamigram/KamiGramAI.java" "firstAvailableHordeModel" || die "Нет динамического списка моделей AI Horde"
+has "$AI_JAVA/kamigram/KamiGramAI.java" "trying the next configured public route" || die "Нет failover при ошибке API"
 has "$AI_JAVA/kamigram/KamiGramAI.java" "SendMessagesHelper.SendMessageParams.of" || die "Ответ ИИ не отправляется штатным способом"
-ok "ИИ-автоответчик подключён к выбранным личным чатам"
+has "$AI_JAVA/kamigram/KamiGramCenter.java" "fillAi" || die "ИИ не вынесен в заметную вкладку"
+ok "ИИ-автоответчик: пять публичных маршрутов с автоматическим переходом"
 
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что

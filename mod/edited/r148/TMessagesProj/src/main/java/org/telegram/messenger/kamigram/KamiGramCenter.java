@@ -61,7 +61,7 @@ public final class KamiGramCenter {
             return;
         }
         try {
-            final String[] tabs = {"Связь", "Приватность", "Вид", "Другое"};
+            final String[] tabs = {"ИИ", "Связь", "Приватность", "Вид", "Другое"};
 
             final LinearLayout root = new LinearLayout(context);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -133,8 +133,8 @@ public final class KamiGramCenter {
             doneParams.topMargin = dp(6);
             root.addView(done, doneParams);
 
-            final Section[] sections = {KamiGramCenter::fillConnection, KamiGramCenter::fillPrivacy,
-                KamiGramCenter::fillLook, KamiGramCenter::fillOther};
+            final Section[] sections = {KamiGramCenter::fillAi, KamiGramCenter::fillConnection,
+                KamiGramCenter::fillPrivacy, KamiGramCenter::fillLook, KamiGramCenter::fillOther};
 
             final int[] current = {0};
             final TextView[] tabViews = new TextView[tabs.length];
@@ -197,10 +197,16 @@ public final class KamiGramCenter {
 
     // ------------------------------------------------------------------ СВЯЗЬ
 
+    private static void fillAi(LinearLayout root, Context context, Runnable onChanged) {
+        card(root, context, new Row[]{
+            Row.action("ИИ-автоответчик · выбрать собеседника", () ->
+                KamiGramAI.showManager(context, UserConfig.selectedAccount))
+        });
+    }
+
     private static void fillConnection(LinearLayout root, Context context, Runnable onChanged) {
         card(root, context, new Row[]{
             Row.toggle("SakuProxy", KamiGramConfig.KEY_BUILTIN_PROXY, onChanged),
-            Row.toggle("Локальный прокси", KamiGramConfig.KEY_WS_PROXY, onChanged),
             Row.toggle("Прокси из буфера обмена", KamiGramConfig.KEY_AUTO_PROXY_CLIPBOARD, onChanged)
         });
         card(root, context, new Row[]{
@@ -256,7 +262,6 @@ public final class KamiGramCenter {
            канала убран — такая кнопка уже есть в настройках Telegram.
            r137: детальная разбивка памяти — отдельный экран, не штатная очистка. */
         card(root, context, new Row[]{
-            Row.action("ИИ-автоответчик", () -> KamiGramAI.showManager(context, UserConfig.selectedAccount)),
             Row.action("Разработчик Sakura", () -> KamiGramBranding.openChannelInApp(context)),
             Row.action("Загрузки", () -> openDownloads(context)),
             Row.action("Скрытый кэш", () -> KamiGramHiddenCache.show(context))

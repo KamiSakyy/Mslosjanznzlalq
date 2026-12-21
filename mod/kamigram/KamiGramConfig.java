@@ -117,8 +117,6 @@ public final class KamiGramConfig {
     public static final String KEY_ALLOW_BLUR = "kamigram_allow_blur";
     /** Отправка сообщения по Enter. */
     public static final String KEY_ENTER_TO_SEND = "kamigram_enter_to_send";
-    /* r130: локальный WS-прокси (фоновый сервис + SOCKS5 + WS-мост к DC). */
-    public static final String KEY_WS_PROXY = "kamigram_ws_proxy";
     /** Тихая отправка (без звука). */
     public static final String KEY_SILENT_SEND = "kamigram_silent_send";
 
@@ -295,11 +293,7 @@ public final class KamiGramConfig {
     public static boolean defaultValue(String key) {
         /* KAMIGRAM_DEFAULT_MEDIA_POLICY_R101.
            По умолчанию НЕ загружаются стикеры, премиум-эмодзи и истории.
-           r132: из тумблеров по умолчанию включён только локальный прокси.
            Категории поиска остаются включёнными — выдача как в оригинале. */
-        if (KEY_WS_PROXY.equals(key)) {
-            return true;
-        }
         /* r135: стикеры, эмодзи и истории грузятся как в оригинале.
            Старые ключи в настройках больше не включают запрет. */
         if (KEY_SEARCH_PEOPLE.equals(key) || KEY_SEARCH_GROUPS.equals(key)
@@ -343,16 +337,6 @@ public final class KamiGramConfig {
         try {
             if (KEY_BUILTIN_PROXY.equals(key)) {
                 KamiGramBuiltinProxy.onEnabledChanged(value);
-            } else if (KEY_WS_PROXY.equals(key) && !KamiGramWsProxy.suppressingConfigSync()) {
-                final Context context = ApplicationLoader.applicationContext;
-                if (value) {
-                    KamiGramWsProxy.ensureStarted(context);
-                } else {
-                    KamiGramWsProxy.stop(context);
-                    if (builtinProxy()) {
-                        KamiGramBuiltinProxy.engageFallback(context);
-                    }
-                }
             } else if (KEY_SMOOTH_ANIMATIONS.equals(key) || KEY_ALLOW_BLUR.equals(key)
                 || KEY_NO_GIFS.equals(key)) {
                 KamiGramOptimize.apply();

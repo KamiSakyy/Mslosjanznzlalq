@@ -68,9 +68,6 @@ public final class KamiGramProxyPower implements NotificationCenter.Notification
     public static void init() {
         INSTANCE.initInternal();
         KamiGramBuiltinProxy.ensureBuiltinsLoaded();
-        /* KAMIGRAM_WS_PROXY_RESTORE_R131: локальный прокси поднимается заново
-           при старте процесса, если тумблер включён. */
-        KamiGramWsProxy.restoreIfEnabled();
     }
 
     private void initInternal() {
@@ -298,9 +295,6 @@ public final class KamiGramProxyPower implements NotificationCenter.Notification
 
     /** Activate only a built-in fallback, never an arbitrary custom row. */
     private void switchToBest(Context context) {
-        if (KamiGramWsProxy.holdsPriority()) {
-            return;
-        }
         if (!enabled() || !smartEnabled() || messageSendInFlight()) {
             return; /* KAMIGRAM_PROXY_SEND_GUARD_R78 */
         }
