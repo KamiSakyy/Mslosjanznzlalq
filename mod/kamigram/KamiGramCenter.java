@@ -22,7 +22,6 @@ import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.SharedConfig;
-import org.telegram.messenger.UserConfig;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.ProxyListActivity;
 
@@ -61,7 +60,7 @@ public final class KamiGramCenter {
             return;
         }
         try {
-            final String[] tabs = {"ИИ", "Связь", "Приватность", "Вид", "Другое"};
+            final String[] tabs = {"Связь", "Приватность", "Вид", "Другое"};
 
             final LinearLayout root = new LinearLayout(context);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -133,8 +132,8 @@ public final class KamiGramCenter {
             doneParams.topMargin = dp(6);
             root.addView(done, doneParams);
 
-            final Section[] sections = {KamiGramCenter::fillAi, KamiGramCenter::fillConnection,
-                KamiGramCenter::fillPrivacy, KamiGramCenter::fillLook, KamiGramCenter::fillOther};
+            final Section[] sections = {KamiGramCenter::fillConnection, KamiGramCenter::fillPrivacy,
+                KamiGramCenter::fillLook, KamiGramCenter::fillOther};
 
             final int[] current = {0};
             final TextView[] tabViews = new TextView[tabs.length];
@@ -196,13 +195,6 @@ public final class KamiGramCenter {
     }
 
     // ------------------------------------------------------------------ СВЯЗЬ
-
-    private static void fillAi(LinearLayout root, Context context, Runnable onChanged) {
-        card(root, context, new Row[]{
-            Row.action("ИИ-автоответчик · выбрать собеседника", () ->
-                KamiGramAI.showManager(context, UserConfig.selectedAccount))
-        });
-    }
 
     private static void fillConnection(LinearLayout root, Context context, Runnable onChanged) {
         card(root, context, new Row[]{

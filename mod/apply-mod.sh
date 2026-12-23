@@ -3336,27 +3336,22 @@ else
 fi
 
 # =============================================================================
-# ИИ-ответчик: работает только в личных чатах, которые пользователь явно включил.
-# Текст передаётся внешнему API после подтверждения в интерфейсе.
-AI_FILES="$SCRIPT_DIR/edited/r148"
-AI_JAVA="$JAVA_ROOT/org/telegram/messenger"
-[ -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java" ] || die "Нет официального файла NotificationsController для ИИ"
-[ -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramCenter.java" ] || die "Нет центра Sakura с настройкой ИИ"
-[ -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAI.java" ] || die "Нет класса ИИ-ответчика"
-cp -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsController.java" "$AI_JAVA/NotificationsController.java"
-cp -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramCenter.java" "$AI_JAVA/kamigram/KamiGramCenter.java"
-cp -f "$AI_FILES/TMessagesProj/src/main/java/org/telegram/messenger/kamigram/KamiGramAI.java" "$AI_JAVA/kamigram/KamiGramAI.java"
-has "$AI_JAVA/NotificationsController.java" "KamiGramAI.onIncomingMessage" || die "Не подключён входящий обработчик ИИ"
-has "$AI_JAVA/kamigram/KamiGramCenter.java" "ИИ-автоответчик" || die "В центре нет управления ИИ"
-has "$AI_JAVA/kamigram/KamiGramAI.java" "KAMIGRAM_AI_FAILOVER_R161" || die "Нет маршрутизатора API ИИ"
-for endpoint in "text.pollinations.ai/openai" "oai.aihorde.net/v1" "oai.endpoints.kepler.ai.cloud.ovh.net/v1" "ai-gateway.kilo.ai/api/v1" "gateway.vlm.run/v1/openai"; do
-    grep -q "$endpoint" "$AI_JAVA/kamigram/KamiGramAI.java" || die "Нет резервного API $endpoint"
-done
-has "$AI_JAVA/kamigram/KamiGramAI.java" "firstAvailableHordeModel" || die "Нет динамического списка моделей AI Horde"
-has "$AI_JAVA/kamigram/KamiGramAI.java" "trying the next configured public route" || die "Нет failover при ошибке API"
-has "$AI_JAVA/kamigram/KamiGramAI.java" "SendMessagesHelper.SendMessageParams.of" || die "Ответ ИИ не отправляется штатным способом"
-has "$AI_JAVA/kamigram/KamiGramCenter.java" "fillAi" || die "ИИ не вынесен в заметную вкладку"
-ok "ИИ-автоответчик: пять публичных маршрутов с автоматическим переходом"
+# P139. Галерея → «Отправить кружочком» через официальный конвертер и send flow.
+#      Видео сначала реально рендерится в Telegram MediaCodecVideoConvertor,
+#      показывается круглый preview, затем отправляется с round_message=true.
+# =============================================================================
+if [ "$ZERO_TRAFFIC" = "1" ]; then
+    python3 "$KAMIGRAM_SRC/apply_video_to_round.py" "$TG_DIR" || die "P139: нативная отправка видеокружка не подключилась"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "KAMIGRAM_VIDEO_TO_ROUND_R139" || die "P139: нет выбора формата отправки видео"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "makeRoundVideoEditedInfo" || die "P139: нет подготовки VideoEditedInfo для кружка"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "crop.transformWidth = 360" || die "P139: нет квадратного кадрирования 360x360"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "renderRoundAndPreview" || die "P139: нет реального предварительного рендера"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "RoundVideoPreviewView" || die "P139: нет круглого видеопревью"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "MediaCodecVideoConvertor.ConvertVideoParams.of" || die "P139: рендер не использует официальный конвертер"
+    ok "P139: видео рендерится и показывается круглым превью официальным Telegram-конвертером, затем отправляется как видеокружок"
+else
+    skip "P139 видеокружок отключён (ZERO_TRAFFIC=0)"
+fi
 
 # P110. r95 — статическая проверка символов перед Gradle.
 #      javac падал с «cannot find symbol» уже после 15 минут сборки, потому что
