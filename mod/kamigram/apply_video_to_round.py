@@ -1,307 +1,119 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Expose Telegram's native video-note conversion when sending a gallery video."""
+"""Send gallery videos as real Telegram video notes without transcoding."""
 import io
 import os
 import sys
 
-MARK = "KAMIGRAM_VIDEO_TO_ROUND_R139"
+MARK = "KAMIGRAM_RAW_VIDEO_NOTE_R140"
+
+
+def replace_once(source, old, new, error):
+    if old not in source:
+        raise SystemExit(error)
+    return source.replace(old, new, 1)
 
 
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: apply_video_to_round.py <TG_DIR>")
-    path = os.path.join(sys.argv[1], "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java")
-    if not os.path.isfile(path):
-        raise SystemExit("R139: no ChatActivity.java")
-    with io.open(path, "r", encoding="utf-8") as handle:
-        source = handle.read()
-    if MARK in source:
-        print("R139: already applied")
-        return
 
-    import_anchor = "import org.telegram.messenger.Utilities;\n"
-    import_addition = import_anchor + "import org.telegram.messenger.video.MediaCodecVideoConvertor;\n"
-    if import_anchor not in source:
-        raise SystemExit("R139: Utilities import anchor not found")
-    source = source.replace(import_anchor, import_addition, 1)
+    java_root = os.path.join(sys.argv[1], "TMessagesProj/src/main/java/org/telegram")
+    chat_path = os.path.join(java_root, "ui/ChatActivity.java")
+    send_path = os.path.join(java_root, "messenger/SendMessagesHelper.java")
+    if not os.path.isfile(chat_path) or not os.path.isfile(send_path):
+        raise SystemExit("R140: Telegram send source files are missing")
 
-    field_old = "    private boolean userBlocked;\n"
-    field_new = field_old + "    /* " + MARK + ": avoid reopening the video-note choice for normal sends. */\n    private boolean roundVideoPromptBypass;\n"
-    if field_old not in source:
-        raise SystemExit("R139: ChatActivity field anchor not found")
-    source = source.replace(field_old, field_new, 1)
+    with io.open(chat_path, "r", encoding="utf-8") as handle:
+        chat = handle.read()
+    if MARK not in chat:
+        anchor = (
+            "    public void didSelectPhotos(ArrayList<SendMessagesHelper.SendingMediaInfo> photos, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long payStars) {\n"
+            "        fillEditingMediaWithCaption(photos.get(0).caption, photos.get(0).entities);\n"
+        )
+        patch = (
+            "    public void didSelectPhotos(ArrayList<SendMessagesHelper.SendingMediaInfo> photos, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long payStars) {\n"
+            "        /* " + MARK + ": raw upload + Telegram's round_message document attribute; no editor/converter. */\n"
+            "        if (photos == null || photos.isEmpty()) return;\n"
+            "        boolean rawRoundVideoSelection = false;\n"
+            "        for (SendMessagesHelper.SendingMediaInfo selected : photos) {\n"
+            "            if (selected == null || !selected.isVideo || (selected.isLivePhoto && selected.discardLivePhoto)) continue;\n"
+            "            if (selected.path == null && selected.uri != null) {\n"
+            "                ArrayList<SendMessagesHelper.SendingMediaInfo> one = new ArrayList<>();\n"
+            "                one.add(selected);\n"
+            "                ArrayList<MediaController.PhotoEntry> staged = createEntriesFromMedia(one, isSecretChat(), selected.caption);\n"
+            "                if (!staged.isEmpty()) selected.path = staged.get(0).path;\n"
+            "            }\n"
+            "            if (selected.path == null) continue;\n"
+            "            VideoEditedInfo rawNote = new VideoEditedInfo();\n"
+            "            rawNote.roundVideo = true;\n"
+            "            rawNote.startTime = -1;\n"
+            "            rawNote.endTime = -1;\n"
+            "            rawNote.originalPath = selected.path;\n"
+            "            selected.videoEditedInfo = rawNote;\n"
+            "            rawRoundVideoSelection = true;\n"
+            "        }\n"
+            "        fillEditingMediaWithCaption(photos.get(0).caption, photos.get(0).entities);\n"
+        )
+        chat = replace_once(chat, anchor, patch, "R140: didSelectPhotos anchor not found")
 
-    method_old = (
-        "    public void sendMedia(MediaController.PhotoEntry photoEntry, VideoEditedInfo videoEditedInfo, boolean notify, int scheduleDate, int scheduleRepeatPeriod, boolean forceDocument, long stars) {\n"
-        "        if (photoEntry == null) {\n"
-    )
-    method_new = (
-        "    public void sendMedia(MediaController.PhotoEntry photoEntry, VideoEditedInfo videoEditedInfo, boolean notify, int scheduleDate, int scheduleRepeatPeriod, boolean forceDocument, long stars) {\n"
-        "        /* " + MARK + ": choose the native video-note send path for an existing video. */\n"
-        "        if (photoEntry != null && photoEntry.isVideo && !forceDocument && !roundVideoPromptBypass && (videoEditedInfo == null || !videoEditedInfo.roundVideo)) {\n"
-        "            showVideoSendMode(photoEntry, videoEditedInfo, notify, scheduleDate, scheduleRepeatPeriod, stars, () -> {\n"
-        "                roundVideoPromptBypass = true;\n"
-        "                try {\n"
-        "                    sendMedia(photoEntry, videoEditedInfo, notify, scheduleDate, scheduleRepeatPeriod, forceDocument, stars);\n"
-        "                } finally {\n"
-        "                    roundVideoPromptBypass = false;\n"
-        "                }\n"
-        "            });\n"
-        "            return;\n"
-        "        }\n"
-        "        if (photoEntry == null) {\n"
-    )
-    if method_old not in source:
-        raise SystemExit("R139: sendMedia anchor not found")
-    source = source.replace(method_old, method_new, 1)
+        normal_call = (
+            "        SendMessagesHelper.prepareSendingMedia(getAccountInstance(), photos, dialog_id, replyingMessageObject, getThreadMessage(), null, replyingQuote, true, false, editingMessageObject, notify, scheduleDate, scheduleRepeatPeriod, chatMode, photos.get(0).updateStickersOrder, null, getMessageChatSendParams(), 0, false, payStars, getSendMonoForumPeerId(), getSendMessageSuggestionParams());\n"
+        )
+        raw_call = (
+            "        SendMessagesHelper.prepareSendingMedia(getAccountInstance(), photos, dialog_id, replyingMessageObject, getThreadMessage(), null, replyingQuote, !rawRoundVideoSelection, false, editingMessageObject, notify, scheduleDate, scheduleRepeatPeriod, chatMode, photos.get(0).updateStickersOrder, null, getMessageChatSendParams(), 0, false, payStars, getSendMonoForumPeerId(), getSendMessageSuggestionParams());\n"
+        )
+        chat = replace_once(chat, normal_call, raw_call, "R140: normal gallery send call not found")
+        with io.open(chat_path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(chat)
 
-    photos_anchor = (
-        "    @Override\n"
-        "    public void didSelectPhotos(ArrayList<SendMessagesHelper.SendingMediaInfo> photos, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long payStars) {\n"
-        "        fillEditingMediaWithCaption(photos.get(0).caption, photos.get(0).entities);\n"
-    )
-    photos_patch = (
-        "    @Override\n"
-        "    public void didSelectPhotos(ArrayList<SendMessagesHelper.SendingMediaInfo> photos, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long payStars) {\n"
-        "        /* " + MARK + ": include the direct gallery-send path, not only the full-screen editor. */\n"
-        "        if (!roundVideoPromptBypass && photos != null && photos.size() == 1 && photos.get(0).isVideo &&\n"
-        "                (photos.get(0).videoEditedInfo == null || !photos.get(0).videoEditedInfo.roundVideo)) {\n"
-        "            SendMessagesHelper.SendingMediaInfo selected = photos.get(0);\n"
-        "            ArrayList<MediaController.PhotoEntry> entries = createEntriesFromMedia(photos, isSecretChat(), selected.caption);\n"
-        "            if (!entries.isEmpty()) {\n"
-        "                MediaController.PhotoEntry entry = entries.get(0);\n"
-        "                entry.isVideo = true;\n"
-        "                entry.editedInfo = selected.videoEditedInfo;\n"
-        "                entry.caption = selected.caption;\n"
-        "                entry.entities = selected.entities;\n"
-        "                if (selected.videoEditedInfo != null) {\n"
-        "                    entry.width = selected.videoEditedInfo.originalWidth;\n"
-        "                    entry.height = selected.videoEditedInfo.originalHeight;\n"
-        "                    entry.duration = (int) (selected.videoEditedInfo.estimatedDuration / 1000L);\n"
-        "                }\n"
-        "                showVideoSendMode(entry, entry.editedInfo, notify, scheduleDate, scheduleRepeatPeriod, payStars, () -> {\n"
-        "                    roundVideoPromptBypass = true;\n"
-        "                    try {\n"
-        "                        didSelectPhotos(photos, notify, scheduleDate, scheduleRepeatPeriod, payStars);\n"
-        "                    } finally {\n"
-        "                        roundVideoPromptBypass = false;\n"
-        "                    }\n"
-        "                });\n"
-        "                return;\n"
-        "            }\n"
-        "        }\n"
-        "        fillEditingMediaWithCaption(photos.get(0).caption, photos.get(0).entities);\n"
-    )
-    if photos_anchor not in source:
-        raise SystemExit("R139: didSelectPhotos anchor not found")
-    source = source.replace(photos_anchor, photos_patch, 1)
+    with io.open(send_path, "r", encoding="utf-8") as handle:
+        send = handle.read()
+    if "KAMIGRAM_RAW_ROUND_ATTRIBUTE_R140" not in send:
+        send_anchor = (
+            "                                document.attributes.add(attributeVideo);\n"
+            "                                if (videoEditedInfo != null && (videoEditedInfo.needConvert() || !info.isVideo)) {\n"
+        )
+        send_patch = (
+            "                                document.attributes.add(attributeVideo);\n"
+            "                                /* KAMIGRAM_RAW_ROUND_ATTRIBUTE_R140: protocol flag, not a visual simulation. */\n"
+            "                                attributeVideo.round_message = videoEditedInfo != null && videoEditedInfo.roundVideo;\n"
+            "                                if (videoEditedInfo != null && (videoEditedInfo.needConvert() || !info.isVideo)) {\n"
+        )
+        send = replace_once(send, send_anchor, send_patch, "R140: prepareSendingMedia video attribute anchor not found")
 
-    helper_anchor = "    private void runCloseInstantCameraAnimation() {\n"
-    helper = (
-        "    private void renderRoundAndPreview(MediaController.PhotoEntry entry, VideoEditedInfo info, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long stars) {\n"
-        "        java.io.File output = new java.io.File(ApplicationLoader.applicationContext.getCacheDir(), \"sakura_round_\" + System.currentTimeMillis() + \".mp4\");\n"
-        "        android.app.ProgressDialog progress = new android.app.ProgressDialog(getParentActivity());\n"
-        "        progress.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);\n"
-        "        progress.setMessage(\"Рендер видеокружка штатным кодеком Telegram…\");\n"
-        "        progress.setMax(100);\n"
-        "        progress.setCancelable(false);\n"
-        "        progress.show();\n"
-        "        new Thread(() -> {\n"
-        "            try {\n"
-        "                long duration = info.originalDuration;\n"
-        "                if (info.startTime > 0 && info.endTime > 0) duration = info.endTime - info.startTime;\n"
-        "                else if (info.endTime > 0) duration = info.endTime;\n"
-        "                else if (info.startTime > 0) duration = info.originalDuration - info.startTime;\n"
-        "                MediaController.VideoConvertorListener callback = new MediaController.VideoConvertorListener() {\n"
-        "                    @Override public boolean checkConversionCanceled() { return false; }\n"
-        "                    @Override public void didWriteData(long availableSize, float fraction) {\n"
-        "                        AndroidUtilities.runOnUIThread(() -> { if (progress.isShowing()) progress.setProgress(Math.max(0, Math.min(100, (int) (fraction * 100f)))); });\n"
-        "                    }\n"
-        "                };\n"
-        "                MediaCodecVideoConvertor converter = new MediaCodecVideoConvertor();\n"
-        "                MediaCodecVideoConvertor.ConvertVideoParams params = MediaCodecVideoConvertor.ConvertVideoParams.of(\n"
-        "                        info.originalPath, output, info.videoOffset, info.rotationValue, false,\n"
-        "                        info.originalWidth, info.originalHeight, info.resultWidth, info.resultHeight,\n"
-        "                        info.framerate, info.bitrate, info.originalBitrate, info.startTime, info.endTime, -1,\n"
-        "                        true, duration, callback, info);\n"
-        "                boolean failed = converter.convertVideo(params);\n"
-        "                if (failed || !output.isFile() || output.length() <= 0) throw new java.io.IOException(\"Video render failed\");\n"
-        "                AndroidUtilities.runOnUIThread(() -> {\n"
-        "                    if (progress.isShowing()) progress.dismiss();\n"
-        "                    showRenderedRoundPreview(entry, info, output, notify, scheduleDate, scheduleRepeatPeriod, stars);\n"
-        "                });\n"
-        "            } catch (Throwable error) {\n"
-        "                FileLog.e(error);\n"
-        "                output.delete();\n"
-        "                AndroidUtilities.runOnUIThread(() -> {\n"
-        "                    if (progress.isShowing()) progress.dismiss();\n"
-        "                    new AlertDialog.Builder(getParentActivity(), themeDelegate).setTitle(\"Не удалось создать кружочек\").setMessage(\"Официальный видеоконвертер Telegram не смог обработать этот файл. Исходное видео не отправлено.\").setPositiveButton(\"ОК\", null).show();\n"
-        "                });\n"
-        "            }\n"
-        "        }, \"SakuraRoundVideoRender\").start();\n"
-        "    }\n\n"
-        "    private void showRenderedRoundPreview(MediaController.PhotoEntry entry, VideoEditedInfo renderedInfo, java.io.File renderedFile, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long stars) {\n"
-        "        RoundVideoPreviewView preview = new RoundVideoPreviewView(getParentActivity(), renderedFile.getAbsolutePath());\n"
-        "        preview.setLayoutParams(new FrameLayout.LayoutParams(AndroidUtilities.dp(280), AndroidUtilities.dp(280)));\n"
-        "        boolean[] keepFile = new boolean[]{false};\n"
-        "        AlertDialog dialog = new AlertDialog.Builder(getParentActivity(), themeDelegate)\n"
-        "                .setTitle(\"Предпросмотр кружочка\")\n"
-        "                .setView(preview)\n"
-        "                .setMessage(\"Это уже перерендеренное квадратное видео. В Telegram оно отправится с round_message и отобразится как настоящий кружок.\")\n"
-        "                .setPositiveButton(\"Отправить кружочком\", (d, w) -> {\n"
-        "                    VideoEditedInfo sendInfo = new VideoEditedInfo();\n"
-        "                    sendInfo.roundVideo = true;\n"
-        "                    sendInfo.originalPath = renderedFile.getAbsolutePath();\n"
-        "                    sendInfo.originalWidth = sendInfo.resultWidth = 360;\n"
-        "                    sendInfo.originalHeight = sendInfo.resultHeight = 360;\n"
-        "                    sendInfo.framerate = 25;\n"
-        "                    sendInfo.bitrate = renderedInfo.bitrate;\n"
-        "                    sendInfo.originalDuration = sendInfo.estimatedDuration = renderedInfo.estimatedDuration;\n"
-        "                    sendInfo.startTime = -1;\n"
-        "                    sendInfo.endTime = -1;\n"
-        "                    sendInfo.estimatedSize = renderedFile.length();\n"
-        "                    sendInfo.muted = renderedInfo.muted;\n"
-        "                    sendInfo.volume = renderedInfo.volume;\n"
-        "                    entry.path = renderedFile.getAbsolutePath();\n"
-        "                    entry.width = entry.height = 360;\n"
-        "                    entry.duration = (int) (sendInfo.estimatedDuration / 1000L);\n"
-        "                    entry.editedInfo = sendInfo;\n"
-        "                    entry.canDeleteAfter = true;\n"
-        "                    keepFile[0] = true;\n"
-        "                    sendMedia(entry, sendInfo, notify, scheduleDate, scheduleRepeatPeriod, false, stars);\n"
-        "                })\n"
-        "                .setNegativeButton(\"Отмена\", null)\n"
-        "                .create();\n"
-        "        dialog.setOnDismissListener(d -> { preview.release(); if (!keepFile[0]) renderedFile.delete(); });\n"
-        "        dialog.show();\n"
-        "    }\n\n"
-        "    private static class RoundVideoPreviewView extends FrameLayout implements TextureView.SurfaceTextureListener {\n"
-        "        private final TextureView texture;\n"
-        "        private final String path;\n"
-        "        private android.media.MediaPlayer player;\n"
-        "        private android.view.Surface surface;\n"
-        "        private final Path circle = new Path();\n"
-        "        RoundVideoPreviewView(android.content.Context context, String path) {\n"
-        "            super(context); this.path = path; setWillNotDraw(false);\n"
-        "            texture = new TextureView(context);\n"
-        "            addView(texture, new FrameLayout.LayoutParams(-1, -1));\n"
-        "            texture.setSurfaceTextureListener(this);\n"
-        "        }\n"
-        "        @Override protected void dispatchDraw(Canvas canvas) {\n"
-        "            int save = canvas.save(); circle.reset(); circle.addCircle(getWidth() / 2f, getHeight() / 2f, Math.min(getWidth(), getHeight()) / 2f, Path.Direction.CW);\n"
-        "            canvas.clipPath(circle); super.dispatchDraw(canvas); canvas.restoreToCount(save);\n"
-        "        }\n"
-        "        @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture surfaceTexture, int width, int height) {\n"
-        "            try {\n"
-        "                surface = new android.view.Surface(surfaceTexture); player = new android.media.MediaPlayer(); player.setDataSource(path); player.setSurface(surface); player.setLooping(true);\n"
-        "                player.setOnVideoSizeChangedListener((mp, videoWidth, videoHeight) -> fit(videoWidth, videoHeight));\n"
-        "                player.setOnPreparedListener(android.media.MediaPlayer::start); player.prepareAsync();\n"
-        "            } catch (Throwable error) { FileLog.e(error); }\n"
-        "        }\n"
-        "        private void fit(int videoWidth, int videoHeight) {\n"
-        "            if (videoWidth <= 0 || videoHeight <= 0 || texture.getWidth() <= 0 || texture.getHeight() <= 0) return;\n"
-        "            float scale = Math.max(texture.getWidth() / (float) videoWidth, texture.getHeight() / (float) videoHeight);\n"
-        "            float dx = (texture.getWidth() - videoWidth * scale) / 2f, dy = (texture.getHeight() - videoHeight * scale) / 2f;\n"
-        "            Matrix matrix = new Matrix(); matrix.setScale(scale, scale); matrix.postTranslate(dx, dy); texture.setTransform(matrix);\n"
-        "        }\n"
-        "        @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture surface, int width, int height) { fit(player == null ? 0 : player.getVideoWidth(), player == null ? 0 : player.getVideoHeight()); }\n"
-        "        @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture surfaceTexture) { release(); return true; }\n"
-        "        @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture surfaceTexture) {}\n"
-        "        void release() { try { if (player != null) { player.stop(); player.release(); player = null; } } catch (Throwable ignore) {} try { if (surface != null) { surface.release(); surface = null; } } catch (Throwable ignore) {} }\n"
-        "        @Override protected void onDetachedFromWindow() { release(); super.onDetachedFromWindow(); }\n"
-        "    }\n\n"
-        "    private void showVideoSendMode(MediaController.PhotoEntry entry, VideoEditedInfo info, boolean notify, int scheduleDate, int scheduleRepeatPeriod, long stars, Runnable sendNormally) {\n"
-        "        new AlertDialog.Builder(getParentActivity(), themeDelegate)\n"
-        "                .setTitle(\"Видео в Telegram\")\n"
-        "                .setMessage(\"Отправить выбранный ролик как обычное видео или как настоящий видеокружок Telegram? Видеокружок будет центрированно обрезан до квадрата, максимум 59,5 секунды.\")\n"
-        "                .setPositiveButton(\"Отправить кружочком\", (dialog, which) -> {\n"
-        "                    VideoEditedInfo roundInfo = makeRoundVideoEditedInfo(entry, info);\n"
-        "                    if (roundInfo == null) {\n"
-        "                        new AlertDialog.Builder(getParentActivity(), themeDelegate).setMessage(\"Не удалось прочитать размеры или длительность исходного видео. Рендер отменён.\").setPositiveButton(\"ОК\", null).show();\n"
-        "                        return;\n"
-        "                    }\n"
-        "                    renderRoundAndPreview(entry, roundInfo, notify, scheduleDate, scheduleRepeatPeriod, stars);\n"
-        "                })\n"
-        "                .setNeutralButton(\"Обычным видео\", (dialog, which) -> sendNormally.run())\n"
-        "                .setNegativeButton(\"Отмена\", null)\n"
-        "                .show();\n"
-        "    }\n\n"
-        "    private void readRoundVideoMetadata(MediaController.PhotoEntry entry) {\n"
-        "        if (entry == null || entry.path == null) return;\n"
-        "        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();\n"
-        "        try {\n"
-        "            retriever.setDataSource(entry.path);\n"
-        "            String value;\n"
-        "            if (entry.width <= 0 && (value = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)) != null) entry.width = Integer.parseInt(value);\n"
-        "            if (entry.height <= 0 && (value = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)) != null) entry.height = Integer.parseInt(value);\n"
-        "            if (entry.videoOrientation < 0 && (value = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)) != null) entry.videoOrientation = Integer.parseInt(value);\n"
-        "            if (entry.duration <= 0 && (value = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)) != null) entry.duration = Math.max(1, Integer.parseInt(value) / 1000);\n"
-        "        } catch (Throwable error) {\n"
-        "            FileLog.e(error);\n"
-        "        } finally {\n"
-        "            try { retriever.release(); } catch (Exception ignore) {}\n"
-        "        }\n"
-        "    }\n\n"
-        "    /**\n"
-        "     * Builds the same round-message metadata and dimensions consumed by Telegram's\n"
-        "     * MediaCodecVideoConvertor and SendMessagesHelper. This is not a post-send mask:\n"
-        "     * the native send pipeline marks the document round_message=true.\n"
-        "     */\n"
-        "    private VideoEditedInfo makeRoundVideoEditedInfo(MediaController.PhotoEntry entry, VideoEditedInfo original) {\n"
-        "        readRoundVideoMetadata(entry);\n"
-        "        VideoEditedInfo info = original != null ? original : new VideoEditedInfo();\n"
-        "        info.roundVideo = true;\n"
-        "        info.originalPath = entry.path;\n"
-        "        if (entry.width > 0) info.originalWidth = entry.width;\n"
-        "        if (entry.height > 0) info.originalHeight = entry.height;\n"
-        "        int rotation = entry.videoOrientation >= 0 ? entry.videoOrientation : entry.orientation;\n"
-        "        if (rotation < 0) rotation = 0;\n"
-        "        info.rotationValue = rotation;\n"
-        "        info.resultWidth = 360;\n"
-        "        info.resultHeight = 360;\n"
-        "        info.framerate = 25;\n"
-        "        if (info.bitrate <= 0) info.bitrate = 921600;\n"
-        "        long durationMs = Math.max(1L, (long) entry.duration * 1000L);\n"
-        "        if (info.originalDuration <= 0) info.originalDuration = durationMs;\n"
-        "        if (info.estimatedDuration <= 0) info.estimatedDuration = durationMs;\n"
-        "        if (entry.path == null || info.originalWidth <= 0 || info.originalHeight <= 0 || info.originalDuration <= 1L) return null;\n"
-        "        if (info.startTime == 0 && (info.endTime <= 0 || info.endTime >= info.originalDuration)) info.startTime = -1;\n"
-        "        if (info.estimatedSize <= 0 && entry.path != null) info.estimatedSize = new File(entry.path).length();\n"
-        "        long startMs = Math.max(0L, info.startTime);\n"
-        "        long clipMs = Math.max(1L, info.estimatedDuration);\n"
-        "        if (clipMs > 59500L) {\n"
-        "            info.endTime = startMs + 59500L;\n"
-        "            info.estimatedDuration = 59500L;\n"
-        "        }\n"
-        "        int orientedWidth = info.originalWidth;\n"
-        "        int orientedHeight = info.originalHeight;\n"
-        "        if ((rotation % 180) != 0) {\n"
-        "            int swap = orientedWidth; orientedWidth = orientedHeight; orientedHeight = swap;\n"
-        "        }\n"
-        "        MediaController.CropState crop = new MediaController.CropState();\n"
-        "        int shortSide = Math.max(1, Math.min(orientedWidth, orientedHeight));\n"
-        "        crop.cropPw = orientedWidth > 0 ? shortSide / (float) orientedWidth : 1f;\n"
-        "        crop.cropPh = orientedHeight > 0 ? shortSide / (float) orientedHeight : 1f;\n"
-        "        crop.cropPx = 0f;\n"
-        "        crop.cropPy = 0f;\n"
-        "        crop.cropScale = 1f;\n"
-        "        crop.transformWidth = 360;\n"
-        "        crop.transformHeight = 360;\n"
-        "        crop.transformRotation = 0;\n"
-        "        crop.orientation = rotation;\n"
-        "        crop.initied = true;\n"
-        "        info.cropState = crop;\n"
-        "        return info;\n"
-        "    }\n\n"
-    )
-    if helper_anchor not in source:
-        raise SystemExit("R139: round-video helper anchor not found")
-    source = source.replace(helper_anchor, helper + helper_anchor, 1)
+        mime_anchor = (
+            "                                if (info.videoEditedInfo != null && info.videoEditedInfo.isSticker) {\n"
+            "                                    document.mime_type = \"video/webm\";\n"
+            "                                } else {\n"
+            "                                    document.mime_type = \"video/mp4\";\n"
+            "                                }\n"
+            "                                accountInstance.getUserConfig().saveConfig(false);\n"
+        )
+        mime_patch = (
+            "                                if (info.videoEditedInfo != null && info.videoEditedInfo.isSticker) {\n"
+            "                                    document.mime_type = \"video/webm\";\n"
+            "                                } else {\n"
+            "                                    document.mime_type = \"video/mp4\";\n"
+            "                                }\n"
+            "                                if (videoEditedInfo != null && videoEditedInfo.roundVideo && info.isVideo && !videoEditedInfo.needConvert()) {\n"
+            "                                    String sourceMime = null;\n"
+            "                                    try {\n"
+            "                                        if (info.uri != null) sourceMime = ApplicationLoader.applicationContext.getContentResolver().getType(info.uri);\n"
+            "                                        if (TextUtils.isEmpty(sourceMime) && info.path != null) {\n"
+            "                                            String extension = MimeTypeMap.getFileExtensionFromUrl(info.path);\n"
+            "                                            if (!TextUtils.isEmpty(extension)) sourceMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.US));\n"
+            "                                        }\n"
+            "                                    } catch (Throwable ignore) {}\n"
+            "                                    if (!TextUtils.isEmpty(sourceMime) && sourceMime.startsWith(\"video/\")) document.mime_type = sourceMime;\n"
+            "                                }\n"
+            "                                accountInstance.getUserConfig().saveConfig(false);\n"
+        )
+        send = replace_once(send, mime_anchor, mime_patch, "R140: document mime anchor not found")
+        with io.open(send_path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(send)
 
-    with io.open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.write(source)
-    print("R139: native Telegram video-note send choice added")
+    print("R140: gallery videos use Telegram round_message=true and upload the original file")
 
 
 if __name__ == "__main__":

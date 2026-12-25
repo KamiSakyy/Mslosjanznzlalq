@@ -3336,21 +3336,19 @@ else
 fi
 
 # =============================================================================
-# P139. Галерея → «Отправить кружочком» через официальный конвертер и send flow.
-#      Видео сначала реально рендерится в Telegram MediaCodecVideoConvertor,
-#      показывается круглый preview, затем отправляется с round_message=true.
+# P139/R140. Галерея → настоящий Telegram video note без перекодирования.
+#      Загружаются исходные байты; round_message=true задаётся в документе MTProto.
+#      VideoEditedInfo.needConvert() == false, конвертер Telegram не вызывается.
 # =============================================================================
 if [ "$ZERO_TRAFFIC" = "1" ]; then
-    python3 "$KAMIGRAM_SRC/apply_video_to_round.py" "$TG_DIR" || die "P139: нативная отправка видеокружка не подключилась"
-    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "KAMIGRAM_VIDEO_TO_ROUND_R139" || die "P139: нет выбора формата отправки видео"
-    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "makeRoundVideoEditedInfo" || die "P139: нет подготовки VideoEditedInfo для кружка"
-    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "crop.transformWidth = 360" || die "P139: нет квадратного кадрирования 360x360"
-    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "renderRoundAndPreview" || die "P139: нет реального предварительного рендера"
-    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "RoundVideoPreviewView" || die "P139: нет круглого видеопревью"
-    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "MediaCodecVideoConvertor.ConvertVideoParams.of" || die "P139: рендер не использует официальный конвертер"
-    ok "P139: видео рендерится и показывается круглым превью официальным Telegram-конвертером, затем отправляется как видеокружок"
+    python3 "$KAMIGRAM_SRC/apply_video_to_round.py" "$TG_DIR" || die "P139/R140: raw video-note patch failed"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "KAMIGRAM_RAW_VIDEO_NOTE_R140" || die "P139/R140: gallery hook missing"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_RAW_ROUND_ATTRIBUTE_R140" || die "P139/R140: Telegram round_message attribute missing"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "rawNote.roundVideo = true" || die "P139/R140: round flag missing"
+    has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "rawNote.endTime = -1" || die "P139/R140: untrimmed send settings missing"
+    ok "P139/R140: original video uploaded with Telegram round_message=true (no transcode)"
 else
-    skip "P139 видеокружок отключён (ZERO_TRAFFIC=0)"
+    skip "P139/R140 video-note patch disabled (ZERO_TRAFFIC=0)"
 fi
 
 # P110. r95 — статическая проверка символов перед Gradle.
