@@ -3346,8 +3346,11 @@ if [ "$ZERO_TRAFFIC" = "1" ]; then
     has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_RAW_ROUND_ATTRIBUTE_R140" || die "P139/R140: Telegram round_message attribute missing"
     has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "rawNote.roundVideo = true" || die "P139/R140: round flag missing"
     has "$JAVA_ROOT/org/telegram/ui/ChatActivity.java" "rawNote.endTime = -1" || die "P139/R140: untrimmed send settings missing"
-    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "videoEditedInfo.resultWidth = attributeVideo.w" || die "P139/R140: raw video metadata is not populated"
-    ok "P139/R140: original video uploaded with Telegram round_message=true and source metadata (no transcode)"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "videoEditedInfo.resultWidth = noteWidth" || die "P139/R140: round metadata is not populated"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "if (maxSide > 1280)" || die "P139/R140: Telegram round-note dimension limit is not applied"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "document.mime_type = \"video/mp4\"" || die "P139/R140: round-note MIME classifier missing"
+    has "$JAVA_ROOT/org/telegram/messenger/SendMessagesHelper.java" "KAMIGRAM_ROUND_NOTE_CLASSIFIER_R141" || die "P139/R141: cached note metadata is not normalized"
+    ok "P139/R141: original payload uploaded with Telegram round_message=true and normalized metadata (no transcode)"
 else
     skip "P139/R140 video-note patch disabled (ZERO_TRAFFIC=0)"
 fi
