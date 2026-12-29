@@ -110,6 +110,37 @@ def main():
             "                                accountInstance.getUserConfig().saveConfig(false);\n"
         )
         send = replace_once(send, mime_anchor, mime_patch, "R140: document mime anchor not found")
+
+        metadata_anchor = (
+            "                                } else {\n"
+            "                                    if (temp.exists()) {\n"
+            "                                        document.size = (int) temp.length();\n"
+            "                                    }\n"
+            "                                    fillVideoAttribute(info.path, attributeVideo, null);\n"
+            "                                }\n"
+        )
+        metadata_patch = (
+            "                                } else {\n"
+            "                                    if (temp.exists()) {\n"
+            "                                        document.size = (int) temp.length();\n"
+            "                                    }\n"
+            "                                    if (videoEditedInfo != null && videoEditedInfo.roundVideo && info.isVideo) {\n"
+            "                                        fillVideoAttribute(info.path, attributeVideo, videoEditedInfo);\n"
+            "                                        videoEditedInfo.originalWidth = attributeVideo.w;\n"
+            "                                        videoEditedInfo.originalHeight = attributeVideo.h;\n"
+            "                                        videoEditedInfo.resultWidth = attributeVideo.w;\n"
+            "                                        videoEditedInfo.resultHeight = attributeVideo.h;\n"
+            "                                        if (attributeVideo.duration > 0) {\n"
+            "                                            videoEditedInfo.estimatedDuration = Math.max(1L, Math.round(attributeVideo.duration * 1000.0));\n"
+            "                                            videoEditedInfo.originalDuration = videoEditedInfo.estimatedDuration;\n"
+            "                                        }\n"
+            "                                        videoEditedInfo.estimatedSize = temp.exists() ? temp.length() : new File(info.path).length();\n"
+            "                                    } else {\n"
+            "                                        fillVideoAttribute(info.path, attributeVideo, null);\n"
+            "                                    }\n"
+            "                                }\n"
+        )
+        send = replace_once(send, metadata_anchor, metadata_patch, "R140: raw video metadata anchor not found")
         with io.open(send_path, "w", encoding="utf-8", newline="") as handle:
             handle.write(send)
 
